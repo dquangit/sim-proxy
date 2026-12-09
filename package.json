@@ -1,0 +1,19 @@
+{
+  "name": "sim-proxy",
+  "productName": "sim-proxy",
+  "version": "0.3.0",
+  "description": "Inspect and edit HTTP(S) traffic from iOS simulators and Android emulators",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix ui run build && cargo run -p sim-proxy-core -- start",
+    "build": "npm --prefix ui run build && cargo build --release -p sim-proxy-core",
+    "test": "cargo test --workspace",
+    "typecheck": "npm --prefix ui run typecheck && cargo clippy --workspace --all-targets -- -D warnings",
+    "app": "npm --prefix ui run build && cargo run -p sim-proxy-app",
+    "app:dist": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}

@@ -1,0 +1,123 @@
+import { useCallback, useEffect, useState } from 'react';
+import { api, useLive } from './api';
+import { Breakpoints } from './views/Breakpoints';
+import { Composer } from './views/Composer';
+import { Hosts } from './views/Hosts';
+import { Rules } from './views/Rules';
+import { Setup } from './views/Setup';
+import { Traffic } from './views/Traffic';
+import type { ComposeDraft, Config, Rule } from './types';
+
+type Tab = 'traffic' | 'hosts' | 'breakpoints' | 'rules' | 'compose' | 'setup';
+const TABS: Tab[] = ['traffic', 'hosts', 'breakpoints', 'rules', 'compose', 'setup'];
+const tabFromHash = (): Tab => (TABS.find((t) => `#${t}` === location.hash) ?? 'traffic');
+
+export function App() {
+  const live = useLive();
+  const [tab, setTabState] = useState<Tab>(tabFromHash);
+  // Keep the tab in the URL, so it survives a reload and can be bookmarked.
+  const setTab = useCallback((t: Tab) => {
+    setTabState(t);
+    history.replaceState(null, '', `#${t}`);
+  }, []);
+  useEffect(() => {
+    const onHash = () => setTabState(tabFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  const [selectedRule, setSelectedRule] = useState<string>();
+  const [draft, setDraft] = useState<ComposeDraft>({ method: 'GET', url: 'https://', headers: '', body: '' });
+  const [error, setError] = useState<string>();
+
+  const saveRules = useCallback(async (rules: Rule[]) => {
+    try {
+      await api('/api/rules', { method: 'PUT', body: rules });
+      setError(undefined);
+    } catch (e: any) {
+      setError(`Could not save rules: ${e.message}`);
+    }
+  }, []);
+
+  const [savingConfig, setSavingConfig] = useState(false);
+  const saveConfig = useCallback(async (config: Config) => {
+    setSavingConfig(true);
+    try {
+      await api('/api/config', { method: 'PUT', body: config });
+      setError(undefined);
+    } catch (e: any) {
+      setError(`Could not change the intercepted hosts: ${e.message}`);
+    } finally {
+      setSavingConfig(false);
+    }
+  }, []);
+
+  const addRule = useCallback(
+    (rule: Rule) => {
+      saveRules([rule, ...live.rules]);
+      setSelectedRule(rule.id);
+      setTab('rules');
+    },
+    [live.rules, saveRules],
+  );
+
+  // Jump to the breakpoint queue when something pauses and nothing was paused before.
+  const pausedCount = live.breakpoints.length;
+  const [lastPaused, setLastPaused] = useState(0);
+  useEffect(() => {
+    if (pausedCount > 0 && lastPaused === 0) setTab('breakpoints');
+    setLastPaused(pausedCount);
+  }, [pausedCount]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const tabs: [Tab, string][] = [
+    ['traffic', 'Traffic'],
+    ['hosts', 'Hosts'],
+    ['breakpoints', pausedCount ? `Breakpoints (${pausedCount})` : 'Breakpoints'],
+    ['rules', `Rules${live.rules.length ? ` (${live.rules.filter((r) => r.enabled).length}/${live.rules.length})` : ''}`],
+    ['compose', 'Compose'],
+    ['setup', 'Setup'],
+  ];
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <span className="brand">sim-proxy</span>
+        <nav>
+          {tabs.map(([id, label]) => (
+            <button key={id} className={`tab ${tab === id ? 'active' : ''} ${id === 'breakpoints' && pausedCount ? 'alert' : ''}`} onClick={() => setTab(id)}>
+              {label}
+            </button>
+          ))}
+        </nav>
+        <span className={`conn ${live.connected ? 'ok' : 'down'}`} title={live.connected ? 'Connected to sim-proxy' : 'Reconnecting…'}>
+          {live.connected ? '● live' : '○ offline'}
+        </span>
+      </header>
+      {error && (
+        <div className="banner error" onClick={() => setError(undefined)}>
+          {error}
+        </div>
+      )}
+      <main>
+        {tab === 'traffic' && (
+          <Traffic
+            flows={live.flows}
+            config={live.config}
+            savingConfig={savingConfig}
+            onSaveConfig={saveConfig}
+            onOpenHosts={() => setTab('hosts')}
+            onAddRule={addRule}
+            onCompose={(d) => {
+              setDraft(d);
+              setTab('compose');
+            }}
+          />
+        )}
+        {tab === 'hosts' && <Hosts config={live.config} hosts={live.hosts} saving={savingConfig} onSave={saveConfig} />}
+        {tab === 'breakpoints' && <Breakpoints pending={live.breakpoints} />}
+        {tab === 'rules' && <Rules rules={live.rules} save={saveRules} selected={selectedRule} onSelect={setSelectedRule} />}
+        {tab === 'compose' && <Composer draft={draft} onChange={setDraft} />}
+        {tab === 'setup' && <Setup onOpenHosts={() => setTab('hosts')} />}
+      </main>
+    </div>
+  );
+}

@@ -1,0 +1,189 @@
+import { useEffect, useRef, useState } from 'react';
+import type { Config, FlowSummary, HeaderMap, HostInfo, PendingBreakpoint, Rule } from './types';
+
+export async function api<T = any>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+  const res = await fetch(path, {
+    method: init?.method ?? (init?.body === undefined ? 'GET' : 'POST'),
+    headers: init?.body === undefined ? undefined : { 'content-type': 'application/json' },
+    body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+  });
+  const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
+  if (!res.ok) throw new Error((data as any)?.error ?? `${res.status} ${res.statusText}`);
+  return data as T;
+}
+
+export interface LiveState {
+  connected: boolean;
+  flows: Map<string, FlowSummary>;
+  rules: Rule[];
+  breakpoints: PendingBreakpoint[];
+  hosts: Map<string, HostInfo>;
+  /** Undefined until the server says hello. */
+  config?: Config;
+}
+
+/** Live flows, rules, paused breakpoints, seen hosts and config over the server's WebSocket, reconnecting on drop. */
+export function useLive(): LiveState {
+  const [state, setState] = useState<LiveState>({ connected: false, flows: new Map(), rules: [], breakpoints: [], hosts: new Map() });
+  const pendingFlows = useRef(new Map<string, FlowSummary>());
+
+  useEffect(() => {
+    let ws: WebSocket | undefined;
+    let closed = false;
+    let retry: number | undefined;
+    // Batch flow updates per animation frame: busy apps send hundreds per second.
+    let frame: number | undefined;
+    const flush = () => {
+      frame = undefined;
+      const batch = pendingFlows.current;
+      pendingFlows.current = new Map();
+      setState((s) => {
+        const flows = new Map(s.flows);
+        for (const [id, f] of batch) flows.set(id, f);
+        return { ...s, flows };
+      });
+    };
+
+    const connect = () => {
+      ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+      ws.onmessage = (e) => {
+        const { type, data } = JSON.parse(e.data);
+        switch (type) {
+          case 'hello':
+            pendingFlows.current = new Map();
+            setState({
+              connected: true,
+              flows: new Map((data.flows as FlowSummary[]).map((f) => [f.id, f])),
+              rules: data.rules,
+              breakpoints: data.breakpoints,
+              hosts: new Map((data.hosts as HostInfo[]).map((h) => [h.host, h])),
+              config: data.config,
+            });
+            break;
+          case 'flow':
+            pendingFlows.current.set(data.id, data);
+            frame ??= requestAnimationFrame(flush);
+            break;
+          case 'flows-removed':
+            for (const id of data.ids as string[]) pendingFlows.current.delete(id);
+            setState((s) => {
+              const flows = new Map(s.flows);
+              for (const id of data.ids as string[]) flows.delete(id);
+              return { ...s, flows };
+            });
+            break;
+          case 'flows-cleared':
+            pendingFlows.current = new Map();
+            setState((s) => ({ ...s, flows: new Map() }));
+            break;
+          case 'hosts':
+            setState((s) => {
+              const hosts = new Map(s.hosts);
+              for (const h of data as HostInfo[]) hosts.set(h.host, h);
+              return { ...s, hosts };
+            });
+            break;
+          case 'hosts-cleared':
+            setState((s) => ({ ...s, hosts: new Map() }));
+            break;
+          case 'config':
+            setState((s) => ({ ...s, config: data }));
+            break;
+          case 'rules':
+            setState((s) => ({ ...s, rules: data }));
+            break;
+          case 'breakpoint-added':
+            setState((s) => ({ ...s, breakpoints: [...s.breakpoints, data] }));
+            break;
+          case 'breakpoint-removed':
+            setState((s) => ({ ...s, breakpoints: s.breakpoints.filter((b) => b.id !== data.id) }));
+            break;
+        }
+      };
+      ws.onclose = () => {
+        setState((s) => ({ ...s, connected: false }));
+        if (!closed) retry = window.setTimeout(connect, 1000);
+      };
+    };
+    connect();
+    return () => {
+      closed = true;
+      clearTimeout(retry);
+      if (frame) cancelAnimationFrame(frame);
+      ws?.close();
+    };
+  }, []);
+
+  return state;
+}
+
+// ---------- small helpers shared by the views ----------
+
+/** useState that's kept in localStorage under `key`, so a view choice survives reloads. */
+export function useStoredState<T>(key: string, initial: T): [T, (v: T) => void] {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const saved = localStorage.getItem(key);
+      return saved === null ? initial : (JSON.parse(saved) as T);
+    } catch {
+      return initial;
+    }
+  });
+  const set = (v: T) => {
+    setValue(v);
+    localStorage.setItem(key, JSON.stringify(v));
+  };
+  return [value, set];
+}
+
+export const newId = () => Math.random().toString(36).slice(2, 10);
+
+export function headersToText(h: HeaderMap): string {
+  return Object.entries(h)
+    .flatMap(([k, v]) => (v === undefined ? [] : (Array.isArray(v) ? v : [v]).map((x) => `${k}: ${x}`)))
+    .join('\n');
+}
+
+export function textToHeaders(text: string): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {};
+  for (const line of text.split('\n')) {
+    const i = line.indexOf(':', line.startsWith(':') ? 1 : 0);
+    if (i <= 0) continue;
+    const k = line.slice(0, i).trim().toLowerCase();
+    const v = line.slice(i + 1).trim();
+    if (!k) continue;
+    const prev = out[k];
+    out[k] = prev === undefined ? v : Array.isArray(prev) ? [...prev, v] : [prev, v];
+  }
+  return out;
+}
+
+/** Pretty-print JSON text; anything else comes back unchanged. */
+export function prettyJson(text: string): string {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text;
+  }
+}
+
+export function formatSize(n?: number): string {
+  if (n === undefined) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+export function formatDuration(ms?: number): string {
+  if (ms === undefined) return '';
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`;
+}
+
+export function hostAndPath(url: string): { host: string; path: string } {
+  try {
+    const u = new URL(url);
+    return { host: u.host, path: u.pathname };
+  } catch {
+    return { host: url, path: '' };
+  }
+}
