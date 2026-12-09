@@ -144,6 +144,10 @@ Layout:
 - `src-tauri/`: the desktop app (window, menu bar icon, notifications). Run with a command (`start`, `restore`, `ca`) it acts as the command-line tool.
 - `ui/`: the React UI.
 
+## Built with Claude
+
+The code was written by [Claude](https://www.anthropic.com/claude), Anthropic's AI model, working in [Claude Code](https://claude.com/claude-code) with [dquangit](https://github.com/dquangit). That covers the first TypeScript version and the rewrite in Rust and Tauri. dquangit decided what to build, tested it on simulators, emulators and real phones, and reviewed every change.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
