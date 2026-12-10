@@ -278,8 +278,8 @@ export function Traffic({ flows, onAddRule, onCompose, ...hostProps }: Props) {
 }
 
 function matchFor(f: FlowSummary): Match {
-  const { host, path } = hostAndPath(f.url);
-  return { method: f.method, host, path };
+  const { host, path, query } = hostAndPath(f.url);
+  return query ? { method: f.method, host, path, query } : { method: f.method, host, path };
 }
 
 function hostnameOf(url: string): string {

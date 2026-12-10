@@ -18,12 +18,16 @@ pub enum Phase {
 /// - `host`: glob (`*.example.com`), case-insensitive.
 /// - `path`: glob against the pathname (`/api/*/stores`, `**` crosses `/`), or `re:<regex>`
 ///   against pathname + query.
+/// - `query`: conditions on query parameters, joined by `&` or newlines, all of which must hold,
+///   in any order, other parameters ignored: `key=value` (value is a glob), `key` (present),
+///   `!key` (absent), `!key=value` (no such pair).
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Match {
     pub method: Option<String>,
     pub host: Option<String>,
     pub path: Option<String>,
+    pub query: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

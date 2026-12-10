@@ -19,7 +19,7 @@ const blank = (type: Rule['type']): Rule => {
 };
 
 function describeMatch(m: Match) {
-  const parts = [m.method, m.host, m.path].filter(Boolean);
+  const parts = [m.method, m.host, m.query ? `${m.path ?? ''}?${m.query}` : m.path].filter(Boolean);
   return parts.length ? parts.join(' ') : 'all traffic';
 }
 
@@ -174,12 +174,17 @@ function RuleEditor({ rule, onChange, onDelete, onDuplicate }: { rule: Rule; onC
           </label>
           <label className="field">
             Path
-            <input className="mono" placeholder="/v1/stores/*   or   re:^/v1/.*\?page=2" value={draft.match.path ?? ''} onChange={(e) => setMatch({ path: e.target.value })} />
+            <input className="mono" placeholder="/v1/stores/*" value={draft.match.path ?? ''} onChange={(e) => setMatch({ path: e.target.value })} />
           </label>
         </div>
+        <label className="field">
+          Query
+          <input className="mono" placeholder="status=confirmed & page" value={draft.match.query ?? ''} onChange={(e) => setMatch({ query: e.target.value })} />
+        </label>
         <p className="muted small">
-          Empty fields match anything. In paths, <code>*</code> matches within one segment and <code>**</code> across segments. The query string is ignored unless you use{' '}
-          <code>re:</code>.
+          Empty fields match anything. In paths, <code>*</code> matches within one segment and <code>**</code> across segments. Every query condition must hold, in any order, and
+          other parameters are ignored: <code>key=value</code> (<code>*</code> allowed in the value), <code>key</code> to require it, <code>!key</code> to forbid it. For anything
+          else, start the path with <code>re:</code> to match the path and query with a regex.
         </p>
       </fieldset>
 

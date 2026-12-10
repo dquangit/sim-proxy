@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use super::types::{BreakpointRule, FailKind, Match, Message, MockRule, Phase, RequestInfo, RewriteAction, Rule};
 use crate::{
     headers::{HeaderMap, HeaderValue},
-    url::Url,
+    url::{query_pair, Url},
 };
 
 /// `**` matches anything, `*` matches anything but `separator`. Case-insensitive, whole string.
@@ -55,7 +55,34 @@ pub fn matches(m: &Match, req: &RequestInfo) -> bool {
             return false;
         }
     }
+    if let Some(query) = set(&m.query) {
+        if !query_matches(query, &url.query_pairs()) {
+            return false;
+        }
+    }
     true
+}
+
+/// Every condition in `conditions` holds for `pairs`. See [`Match::query`].
+pub fn query_matches(conditions: &str, pairs: &[(String, String)]) -> bool {
+    conditions.split(['&', '\n']).map(str::trim).all(|condition| {
+        let (negated, condition) = match condition.strip_prefix('!') {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, condition),
+        };
+        if condition.is_empty() {
+            return true;
+        }
+        // Decoded the way the request's own parameters are, so `a%20b`, `a+b` and `a b` agree.
+        let (key, value) = query_pair(condition);
+        let found = if condition.contains('=') {
+            let re = glob_to_regex(&value, '\n');
+            pairs.iter().any(|(k, v)| *k == key && re.is_match(v))
+        } else {
+            pairs.iter().any(|(k, _)| *k == key)
+        };
+        found != negated
+    })
 }
 
 pub fn find_mock<'a>(rules: &'a [Rule], req: &RequestInfo) -> Option<&'a MockRule> {
@@ -445,6 +472,35 @@ mod tests {
         assert!(!matches(&mt(json!({ "path": "re:page=3$" })), &get("https://h/items?page=2")));
         assert!(matches(&mt(json!({})), &get("https://anything/")));
         assert!(matches(&mt(json!({ "method": "", "host": "" })), &get("https://anything/")));
+    }
+
+    #[test]
+    fn matches_query_conditions_in_any_order() {
+        let url = "https://h/stores/1/carts/2/rewards?page=1&onlyTotalApplicableCount=true&name=a%20b";
+        let q = |query: &str| mt(json!({ "path": "/stores/*/carts/*/rewards", "query": query }));
+        assert!(matches(&q("onlyTotalApplicableCount=true"), &get(url)));
+        assert!(matches(&q("page=1 & onlyTotalApplicableCount=true"), &get(url)));
+        assert!(matches(&q("onlyTotalApplicableCount=true\npage=1"), &get(url)));
+        assert!(!matches(&q("onlyTotalApplicableCount=false"), &get(url)));
+        assert!(!matches(&q("onlyTotalApplicableCount=true&page=2"), &get(url)));
+        assert!(!matches(&q("onlyTotalApplicableCount=true"), &get("https://h/stores/1/carts/2/rewards")));
+        // Presence, absence, globbed and decoded values.
+        assert!(matches(&q("page"), &get(url)));
+        assert!(!matches(&q("missing"), &get(url)));
+        assert!(matches(&q("!missing"), &get(url)));
+        assert!(!matches(&q("!page"), &get(url)));
+        assert!(matches(&q("!page=2"), &get(url)));
+        assert!(!matches(&q("!page=1"), &get(url)));
+        assert!(!matches(&q("onlyTotal*=true"), &get(url)), "keys are exact");
+        assert!(matches(&q("onlyTotalApplicableCount=t*"), &get(url)));
+        assert!(matches(&q("name=a b"), &get(url)));
+        assert!(matches(&q("name=a+b"), &get(url)));
+        assert!(matches(&q("name=a%20b"), &get(url)));
+        // `key=` means present and empty.
+        assert!(matches(&q("empty="), &get("https://h/stores/1/carts/2/rewards?empty=")));
+        assert!(!matches(&q("empty="), &get("https://h/stores/1/carts/2/rewards?empty=x")));
+        // Blank conditions match anything.
+        assert!(matches(&q(" & \n"), &get(url)));
     }
 
     #[test]

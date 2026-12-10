@@ -39,11 +39,14 @@ Open the **Setup** tab. It does each step in one click and shows the command it 
 
 In **Traffic**, select a request and click **Mock this response**. Edit the body, save, and pull to refresh in the app. That's it.
 
-To match a query string too, start the path with `re:`:
+The rule starts with the request's query parameters filled in. Delete the ones you don't care about, especially timestamps and cache-busters like `_=1733812345`, or the rule only ever matches that one request. The rest must match, in any order:
 
 ```
-re:^/api/hotels/[^/]+/bookings\?(.*&)?status=confirmed(&|$)
+Path:   /api/hotels/*/bookings
+Query:  status=confirmed
 ```
+
+`key` alone means "must be there", `!key` means "must not be", and values can use `*`. For anything weirder, start the path with `re:` and write a regex over the path and query.
 
 ## Things that will bite you (gently)
 

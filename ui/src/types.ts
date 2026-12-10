@@ -7,6 +7,8 @@ export interface Match {
   method?: string;
   host?: string;
   path?: string;
+  /** `key=value` (value is a glob), `key`, `!key` or `!key=value`, joined by `&`. Order doesn't matter. */
+  query?: string;
 }
 
 interface BaseRule {

@@ -71,16 +71,14 @@ impl Url {
 
     /// Query parameters, percent-decoded, `+` as space.
     pub fn query_pairs(&self) -> Vec<(String, String)> {
-        self.search
-            .trim_start_matches('?')
-            .split('&')
-            .filter(|p| !p.is_empty())
-            .map(|p| {
-                let (k, v) = p.split_once('=').unwrap_or((p, ""));
-                (percent_decode(k), percent_decode(v))
-            })
-            .collect()
+        self.search.trim_start_matches('?').split('&').filter(|p| !p.is_empty()).map(query_pair).collect()
     }
+}
+
+/// One `key=value` from a query string, percent-decoded, `+` as space. No `=` gives an empty value.
+pub fn query_pair(raw: &str) -> (String, String) {
+    let (k, v) = raw.split_once('=').unwrap_or((raw, ""));
+    (percent_decode(k), percent_decode(v))
 }
 
 /// `host`, `host:port`, `[v6]` or `[v6]:port`.

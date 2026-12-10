@@ -179,11 +179,11 @@ export function formatDuration(ms?: number): string {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`;
 }
 
-export function hostAndPath(url: string): { host: string; path: string } {
+export function hostAndPath(url: string): { host: string; path: string; query: string } {
   try {
     const u = new URL(url);
-    return { host: u.host, path: u.pathname };
+    return { host: u.host, path: u.pathname, query: u.search.replace(/^\?/, '') };
   } catch {
-    return { host: url, path: '' };
+    return { host: url, path: '', query: '' };
   }
 }
