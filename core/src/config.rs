@@ -27,10 +27,33 @@ impl Default for TlsConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AppsMode {
+    /// Every app except `except` follows the hosts setting.
+    #[default]
+    All,
+    /// Only the listed apps are intercepted; every other app is passed on untouched.
+    Only,
+}
+
+/// Which apps are intercepted. Entries are app keys (`simulator:MyApp`, `mac:Firefox`,
+/// `android:adb`, `device:192.168.1.23`), and `*` matches anything (`simulator:*`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppsConfig {
+    pub mode: AppsMode,
+    /// Passed on untouched in `All` mode.
+    pub except: Vec<String>,
+    /// The only apps intercepted in `Only` mode.
+    pub only: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
     pub tls: TlsConfig,
+    pub apps: AppsConfig,
     /// Strip caching headers both ways so the app always downloads a fresh, full response.
     pub no_cache: bool,
 }
@@ -47,4 +70,20 @@ pub fn load_config() -> Config {
 
 pub fn save_config(config: &Config) -> std::io::Result<()> {
     std::fs::write(config_path(), serde_json::to_string_pretty(config).expect("config serializes"))
+}
+
+#[cfg(test)]
+mod apps_tests {
+    use super::*;
+
+    #[test]
+    fn settings_saved_before_apps_existed_intercept_every_app() {
+        let old = r#"{ "tls": { "mode": "only", "passthrough": [], "interceptOnly": ["api.example.test"] }, "noCache": true }"#;
+        let c: Config = serde_json::from_str(old).unwrap();
+        assert_eq!(c.apps, AppsConfig::default());
+        assert_eq!(c.apps.mode, AppsMode::All);
+        assert!(c.no_cache);
+        let round: Config = serde_json::from_str(&serde_json::to_string(&Config { apps: AppsConfig { mode: AppsMode::Only, only: vec!["simulator:*".into()], ..AppsConfig::default() }, ..c }).unwrap()).unwrap();
+        assert_eq!(round.apps.only, vec!["simulator:*"]);
+    }
 }

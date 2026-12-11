@@ -45,7 +45,7 @@ export function App() {
       await api('/api/config', { method: 'PUT', body: config });
       setError(undefined);
     } catch (e: any) {
-      setError(`Could not change the intercepted hosts: ${e.message}`);
+      setError(`Could not change what's intercepted: ${e.message}`);
     } finally {
       setSavingConfig(false);
     }
@@ -112,7 +112,7 @@ export function App() {
             }}
           />
         )}
-        {tab === 'hosts' && <Hosts config={live.config} hosts={live.hosts} saving={savingConfig} onSave={saveConfig} />}
+        {tab === 'hosts' && <Hosts config={live.config} hosts={live.hosts} apps={live.apps} saving={savingConfig} onSave={saveConfig} />}
         {tab === 'breakpoints' && <Breakpoints pending={live.breakpoints} />}
         {tab === 'rules' && <Rules rules={live.rules} save={saveRules} selected={selectedRule} onSelect={setSelectedRule} />}
         {tab === 'compose' && <Composer draft={draft} onChange={setDraft} />}

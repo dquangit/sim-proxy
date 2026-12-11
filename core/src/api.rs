@@ -13,13 +13,14 @@ use axum::{
     Json, Router,
 };
 use include_dir::{include_dir, Dir};
+use indexmap::IndexMap;
 use serde_json::{json, Value};
 use tokio::{net::TcpListener, sync::broadcast, task::JoinHandle};
 
 use crate::{
     breakpoints::{pending_view, Decision},
     certpage::lan_addresses,
-    config::{save_config, Config, TlsConfig, TlsMode},
+    config::{save_config, AppsConfig, AppsMode, Config, TlsConfig, TlsMode},
     devices::{android, ios},
     events::Event,
     flows::{flow_detail, to_har},
@@ -82,6 +83,7 @@ async fn forward_events(proxy: Arc<Proxy>, ui: broadcast::Sender<Arc<str>>) {
     let mut rx = proxy.bus.subscribe();
     let mut batch: HashMap<String, crate::hosts::HostInfo> = HashMap::new();
     let mut order: Vec<String> = vec![];
+    let mut app_batch: IndexMap<String, crate::apps::AppInfo> = IndexMap::new();
     let mut flush_at: Option<tokio::time::Instant> = None;
     let send = |event: &Event| {
         let _ = ui.send(Arc::from(serde_json::to_string(event).expect("events serialize")));
@@ -105,17 +107,29 @@ async fn forward_events(proxy: Arc<Proxy>, ui: broadcast::Sender<Arc<str>>) {
                 Ok(Event::HostsCleared) => {
                     batch.clear();
                     order.clear();
-                    flush_at = None;
                     send(&Event::HostsCleared);
+                }
+                Ok(Event::AppChanged(info)) => {
+                    app_batch.insert(info.app.key.clone(), info);
+                    flush_at.get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(250));
+                }
+                Ok(Event::AppsCleared) => {
+                    app_batch.clear();
+                    send(&Event::AppsCleared);
                 }
                 Ok(other) => send(&other),
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => return,
             },
             _ = sleep => {
-                let hosts = order.drain(..).filter_map(|h| batch.remove(&h)).collect();
+                let hosts: Vec<_> = order.drain(..).filter_map(|h| batch.remove(&h)).collect();
                 flush_at = None;
-                send(&Event::Hosts(hosts));
+                if !hosts.is_empty() {
+                    send(&Event::Hosts(hosts));
+                }
+                if !app_batch.is_empty() {
+                    send(&Event::Apps(app_batch.drain(..).map(|(_, a)| a).collect()));
+                }
             }
         }
     }
@@ -129,6 +143,7 @@ fn hello(proxy: &Proxy) -> String {
             "rules": proxy.rules.all_json(),
             "breakpoints": proxy.breakpoints.list().iter().map(pending_view).collect::<Vec<_>>(),
             "hosts": proxy.hosts.list(),
+            "apps": proxy.apps.list(),
             "config": proxy.config(),
         }
     })
@@ -197,6 +212,10 @@ fn router(state: AppState) -> Router {
             ok()
         }))
         // ---------- rules ----------
+        .route("/api/apps", get(|State(s): State<AppState>| async move { Json(s.proxy.apps.list()) }).delete(|State(s): State<AppState>| async move {
+            s.proxy.apps.clear();
+            ok()
+        }))
         .route("/api/rules", get(|State(s): State<AppState>| async move { Json(s.proxy.rules.all_json()) }).put(|State(s): State<AppState>, body: Bytes| async move {
             let Value::Array(rules) = json_body(&body)? else { return Err(bad_request("Expected an array of rules")) };
             s.proxy.rules.replace(rules).map_err(|e| bad_request(format!("Could not save the rules: {e}")))?;
@@ -293,7 +312,30 @@ async fn put_config(State(s): State<AppState>, body: Bytes) -> ApiResult {
         Some(out)
     };
     let (Some(passthrough), Some(intercept_only)) = (list("passthrough"), list("interceptOnly")) else { return Err(invalid()) };
-    let config = Config { tls: TlsConfig { mode, passthrough, intercept_only }, no_cache: v.get("noCache") == Some(&Value::Bool(true)) };
+    // Optional, so a UI that doesn't know about apps leaves the setting alone.
+    let apps = match v.get("apps") {
+        None => s.proxy.config().apps,
+        Some(a) => {
+            let invalid = || bad_request(r#"Expected apps: { mode: "all" | "only", except: string[], only: string[] }"#);
+            let mode = match a.get("mode").and_then(Value::as_str) {
+                Some("all") => AppsMode::All,
+                Some("only") => AppsMode::Only,
+                _ => return Err(invalid()),
+            };
+            let list = |key: &str| -> Result<Vec<String>, Response> {
+                let mut out: Vec<String> = vec![];
+                for k in a.get(key).and_then(Value::as_array).ok_or_else(invalid)? {
+                    let k = k.as_str().ok_or_else(invalid)?.trim().to_string();
+                    if !k.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(&k)) {
+                        out.push(k);
+                    }
+                }
+                Ok(out)
+            };
+            AppsConfig { mode, except: list("except")?, only: list("only")? }
+        }
+    };
+    let config = Config { tls: TlsConfig { mode, passthrough, intercept_only }, apps, no_cache: v.get("noCache") == Some(&Value::Bool(true)) };
     save_config(&config).map_err(|e| bad_request(format!("Could not save the settings: {e}")))?;
     s.proxy.set_config(config.clone());
     crate::events::emit(&s.proxy.bus, Event::Config(config.clone()));

@@ -14,11 +14,18 @@ use std::{
 pub use body::{collect as collect_body, decode_body, Body, BoxError};
 pub use handler::route;
 use hyper_rustls::HttpsConnector;
-use hyper_util::client::legacy::{connect::HttpConnector, Client};
+use hyper_util::client::legacy::{connect::HttpConnector, Client as HttpClient};
 use tokio::{net::TcpListener, task::JoinHandle};
 
 use crate::{
-    breakpoints::BreakpointManager, ca::Ca, config::Config, events::Bus, flows::FlowStore, hosts::HostStore, rules::store::RuleStore,
+    apps::{app_allowed, AppOutcome, AppResolver, AppStore, ClientApp},
+    breakpoints::BreakpointManager,
+    ca::Ca,
+    config::{AppsMode, Config},
+    events::Bus,
+    flows::FlowStore,
+    hosts::{is_intercepted, HostStore},
+    rules::store::RuleStore,
 };
 
 /// Header the composer adds so replays are tagged; stripped before going upstream.
@@ -32,11 +39,17 @@ pub struct Proxy {
     pub flows: FlowStore,
     pub breakpoints: BreakpointManager,
     pub hosts: HostStore,
+    pub apps: AppStore,
+    resolver: Arc<AppResolver>,
     pub bus: Bus,
     config: RwLock<Config>,
     port: AtomicU16,
-    client: Client<HttpsConnector<HttpConnector>, Body>,
+    client: HttpClient<HttpsConnector<HttpConnector>, Body>,
     upstream_tls: Arc<rustls::ClientConfig>,
+    /// `1.1 sim-proxy-<random>`, added to every request sent upstream. Seeing our own value on
+    /// an incoming request means it came back to us: a loop.
+    via: http::HeaderValue,
+    loops_logged: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 /// TLS settings for talking to real servers: the Mac's trusted certificates, plus any extra
@@ -83,7 +96,7 @@ impl Proxy {
             .enable_http1()
             .enable_http2()
             .wrap_connector(http);
-        let client = Client::builder(hyper_util::rt::TokioExecutor::new()).pool_idle_timeout(Duration::from_secs(30)).build(https);
+        let client = HttpClient::builder(hyper_util::rt::TokioExecutor::new()).pool_idle_timeout(Duration::from_secs(30)).build(https);
         let mut ws_tls = tls;
         ws_tls.alpn_protocols = vec![b"http/1.1".to_vec()];
         Arc::new(Proxy {
@@ -92,11 +105,15 @@ impl Proxy {
             flows,
             breakpoints,
             hosts,
+            apps: AppStore::new(500, bus.clone()),
+            resolver: Arc::default(),
             bus,
             config: RwLock::new(config),
             port: AtomicU16::new(0),
             client,
             upstream_tls: Arc::new(ws_tls),
+            via: http::HeaderValue::from_str(&format!("1.1 sim-proxy-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])).expect("ASCII"),
+            loops_logged: Default::default(),
         })
     }
 
@@ -107,6 +124,53 @@ impl Proxy {
     /// Takes effect for the next request or connection; nothing restarts.
     pub fn set_config(&self, config: Config) {
         *self.config.write().unwrap() = config;
+    }
+
+    /// Whether to decrypt and record `host` for this client: the host must be intercepted, and
+    /// so must the client's app when only some apps are. Every decision counts toward the app.
+    pub(crate) async fn decide(self: &Arc<Self>, client: &Client, host: &str) -> bool {
+        let config = self.config();
+        let host_ok = is_intercepted(&config.tls, host);
+        if client.peer.is_none() {
+            return host_ok;
+        }
+        let outcome = |yes: bool| if yes { AppOutcome::Intercepted } else { AppOutcome::Tunnelled };
+        if config.apps.mode == AppsMode::All && config.apps.except.is_empty() {
+            // Don't hold the connection up: look the app up on the side, for the Apps list.
+            let (me, client) = (self.clone(), client.clone());
+            tokio::spawn(async move {
+                if let Some(app) = client.app(&me).await {
+                    me.apps.see(&app, outcome(host_ok));
+                }
+            });
+            return host_ok;
+        }
+        let app = client.app(self).await;
+        let yes = host_ok && app_allowed(&config.apps, app.as_ref());
+        if let Some(app) = &app {
+            self.apps.see(app, outcome(yes));
+        }
+        yes
+    }
+
+    /// Mark a request we're about to send upstream as having been through this proxy.
+    pub(crate) fn add_via(&self, headers: &mut http::HeaderMap) {
+        headers.append(http::header::VIA, self.via.clone());
+    }
+
+    /// The request already went through this proxy once, so passing it on again would loop.
+    pub(crate) fn is_loop(&self, headers: &http::HeaderMap) -> bool {
+        let ours = self.via.to_str().unwrap_or_default();
+        headers.get_all(http::header::VIA).iter().filter_map(|v| v.to_str().ok()).any(|v| v.split(',').any(|hop| hop.trim() == ours))
+    }
+
+    /// Say once per host that requests are looping back, and why that usually happens.
+    pub(crate) fn log_loop(&self, host: &str) {
+        if self.loops_logged.lock().unwrap().insert(host.to_string()) {
+            eprintln!(
+                "[sim-proxy] a request for {host} came back to sim-proxy, so it was stopped. Something on this Mac (a VPN, filter or firewall) is sending sim-proxy's own outgoing traffic back to the system proxy."
+            );
+        }
     }
 
     pub fn port(&self) -> u16 {
@@ -136,6 +200,30 @@ impl Proxy {
             }
         });
         Ok(Listener { port, task })
+    }
+}
+
+/// Who a connection came from. The app is looked up once per connection, when first needed.
+#[derive(Clone)]
+pub struct Client {
+    pub ip: String,
+    peer: Option<SocketAddr>,
+    app: Arc<tokio::sync::OnceCell<ClientApp>>,
+}
+
+impl Client {
+    pub fn from_peer(peer: SocketAddr) -> Self {
+        Client { ip: peer.ip().to_canonical().to_string(), peer: Some(peer), app: Arc::default() }
+    }
+
+    /// sim-proxy itself, for replays: no app to look up.
+    pub fn local() -> Self {
+        Client { ip: "127.0.0.1".into(), peer: None, app: Arc::default() }
+    }
+
+    pub async fn app(&self, proxy: &Proxy) -> Option<ClientApp> {
+        let peer = self.peer?;
+        Some(self.app.get_or_init(|| proxy.resolver.identify(peer, proxy.port())).await.clone())
     }
 }
 

@@ -34,6 +34,7 @@ pub(super) async fn pass_through(proxy: &Arc<Proxy>, url: &str, mut req: Request
     parts.version = Version::HTTP_11;
     parts.headers.remove(REPLAY_HEADER);
     parts.headers.remove("proxy-connection");
+    proxy.add_via(&mut parts.headers);
     if !parts.headers.contains_key(header::HOST) {
         parts.headers.insert(header::HOST, HeaderValue::from_str(&u.host()).map_err(boxed)?);
     }

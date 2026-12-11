@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { headersToText, newId, textToHeaders } from '../api';
+import { useContextMenu, type MenuItem } from '../ContextMenu';
 import { jsonChanges, preview } from '../jsonEdit';
 import type { Match, Phase, RewriteAction, Rule } from '../types';
 import { Split } from '../Split';
@@ -39,6 +40,29 @@ export function Rules({ rules, save, selected, onSelect }: Props) {
     [next[i], next[j]] = [next[j], next[i]];
     set(next);
   };
+  const duplicate = (r: Rule) => {
+    const copy = { ...structuredClone(r), id: newId(), name: `${r.name} copy` };
+    set([copy, ...rules]);
+    onSelect(copy.id);
+  };
+  const remove = (r: Rule) => {
+    set(rules.filter((x) => x.id !== r.id));
+    if (r.id === selected) onSelect(undefined);
+  };
+  const setEnabled = (r: Rule, enabled: boolean) => set(rules.map((x) => (x.id === r.id ? { ...x, enabled } : x)));
+
+  const menu = useContextMenu();
+  const ruleMenu = (r: Rule, i: number): MenuItem[] => [
+    { label: r.enabled ? 'Disable' : 'Enable', onClick: () => setEnabled(r, !r.enabled) },
+    { label: 'Duplicate', onClick: () => duplicate(r) },
+    'separator',
+    { label: 'Move to top', disabled: i === 0, onClick: () => set([r, ...rules.filter((x) => x.id !== r.id)]) },
+    { label: 'Move up', disabled: i === 0, onClick: () => move(i, -1) },
+    { label: 'Move down', disabled: i === rules.length - 1, onClick: () => move(i, 1) },
+    { label: 'Move to bottom', disabled: i === rules.length - 1, onClick: () => set([...rules.filter((x) => x.id !== r.id), r]) },
+    'separator',
+    { label: 'Delete', danger: true, onClick: () => remove(r) },
+  ];
 
   return (
     <Split id="rules" initial={0.3}>
@@ -50,13 +74,21 @@ export function Rules({ rules, save, selected, onSelect }: Props) {
         </div>
         <ul className="plain-list rules">
           {rules.map((r, i) => (
-            <li key={r.id} className={r.id === selected ? 'selected' : ''} onClick={() => onSelect(r.id)}>
+            <li
+              key={r.id}
+              className={r.id === selected ? 'selected' : ''}
+              onClick={() => onSelect(r.id)}
+              onContextMenu={(e) => {
+                onSelect(r.id);
+                menu.open(e, ruleMenu(r, i));
+              }}
+            >
               <input
                 type="checkbox"
                 checked={r.enabled}
                 title={r.enabled ? 'Enabled' : 'Disabled'}
                 onClick={(e) => e.stopPropagation()}
-                onChange={(e) => set(rules.map((x) => (x.id === r.id ? { ...x, enabled: e.target.checked } : x)))}
+                onChange={(e) => setEnabled(r, e.target.checked)}
               />
               <span className={`badge badge-${r.type}`}>{r.type}</span>
               <span className="grow">
@@ -75,6 +107,7 @@ export function Rules({ rules, save, selected, onSelect }: Props) {
             </li>
           ))}
         </ul>
+        {menu.element}
         {!rules.length && (
           <div className="empty muted">
             <p>No rules yet.</p>
@@ -88,15 +121,8 @@ export function Rules({ rules, save, selected, onSelect }: Props) {
             key={current.id}
             rule={current}
             onChange={(r) => set(rules.map((x) => (x.id === r.id ? r : x)))}
-            onDelete={() => {
-              set(rules.filter((x) => x.id !== current.id));
-              onSelect(undefined);
-            }}
-            onDuplicate={() => {
-              const copy = { ...structuredClone(current), id: newId(), name: `${current.name} copy` };
-              set([copy, ...rules]);
-              onSelect(copy.id);
-            }}
+            onDelete={() => remove(current)}
+            onDuplicate={() => duplicate(current)}
           />
         ) : (
           <div className="empty muted">Select or add a rule</div>

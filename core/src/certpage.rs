@@ -31,7 +31,8 @@ pub fn hostname() -> String {
 }
 
 /// Every name this Mac answers to, so a request sent straight to the proxy port can be recognised.
-fn own_names() -> HashSet<String> {
+/// Every name this Mac answers to: loopback, its hostname and its addresses.
+pub(crate) fn own_names() -> HashSet<String> {
     let host = hostname();
     let mut names: HashSet<String> = ["localhost", "127.0.0.1", "::1"].iter().map(|s| s.to_string()).collect();
     names.insert(format!("{}.local", host.trim_end_matches(".local")));

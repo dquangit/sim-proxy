@@ -10,7 +10,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{
     body::{boxed, collect, decode_body, full, Body, BoxError},
-    tls, upgrade, Proxy, MAX_BODY, REPLAY_HEADER,
+    tls, upgrade, Client, Proxy, MAX_BODY, REPLAY_HEADER,
 };
 use crate::{
     breakpoints::{Decision, EditedMessage, PausedMessage},
@@ -19,7 +19,7 @@ use crate::{
     config::Config,
     flows::{Flow, FlowState, StoredMessage, StoredResponse},
     headers::{self, drop_length_headers, lower_keys, strip_hop_by_hop, HeaderMap, HeaderValue},
-    hosts::{is_intercepted, HostOutcome},
+    hosts::HostOutcome,
     now_ms,
     rules::{
         engine::{apply_rewrites, find_breakpoint, find_mock},
@@ -30,14 +30,14 @@ use crate::{
 
 /// Who is connected, and where their requests go when they don't say.
 pub(super) struct Ctx {
-    pub client_ip: String,
+    pub client: Client,
     pub scheme: &'static str,
     /// `host:port` from the CONNECT that opened this connection.
     pub target: Option<String>,
 }
 
 pub(super) async fn serve_client(proxy: Arc<Proxy>, stream: tokio::net::TcpStream, peer: SocketAddr) {
-    let ctx = Ctx { client_ip: peer.ip().to_string(), scheme: "http", target: None };
+    let ctx = Ctx { client: Client::from_peer(peer), scheme: "http", target: None };
     serve(proxy, stream, ctx, false).await;
 }
 
@@ -96,22 +96,29 @@ fn is_upgrade<B>(req: &Request<B>) -> bool {
 
 async fn handle(proxy: Arc<Proxy>, ctx: Arc<Ctx>, req: Request<Incoming>) -> Result<Response<Body>, BoxError> {
     if req.method() == Method::CONNECT {
-        return Ok(tls::connect(proxy, ctx.client_ip.clone(), req));
+        return Ok(tls::connect(proxy, ctx.client.clone(), req));
     }
     let Some(url) = request_url(&req, &ctx) else {
         return Ok(text(StatusCode::BAD_REQUEST, "sim-proxy: this request doesn't say which host it's for."));
     };
+    if proxy.is_loop(req.headers()) {
+        proxy.log_loop(&hostname_of(&url));
+        return Ok(text(
+            StatusCode::LOOP_DETECTED,
+            "sim-proxy: this request came back to sim-proxy after it was sent on, so it was stopped. Something on this Mac (a VPN, filter or firewall) sends sim-proxy's outgoing traffic back to the system proxy.",
+        ));
+    }
     if is_upgrade(&req) && !is_cert_page_request(&url, proxy.port()) {
         // WebSockets pass through uninspected, as they did with mockttp.
         return upgrade::pass_through(&proxy, &url, req).await;
     }
     let version = version_str(req.version());
-    route(&proxy, &ctx.client_ip, version, url, req.map(|b| b.map_err(BoxError::from).boxed())).await
+    route(&proxy, &ctx.client, version, url, req.map(|b| b.map_err(BoxError::from).boxed())).await
 }
 
 /// What happens to one request: the certificate page, a host passed on untouched, or an
 /// intercepted exchange that's recorded and run through the rules. Replays come in here too.
-pub async fn route(proxy: &Arc<Proxy>, client_ip: &str, http_version: &str, url: String, req: Request<Body>) -> Result<Response<Body>, BoxError> {
+pub async fn route(proxy: &Arc<Proxy>, client: &Client, http_version: &str, url: String, req: Request<Body>) -> Result<Response<Body>, BoxError> {
     // The certificate page for phones: answered here, never recorded, whatever the host settings.
     if is_cert_page_request(&url, proxy.port()) {
         let page = cert_page_response(&url, &proxy.ca.cert_pem, proxy.port());
@@ -124,20 +131,20 @@ pub async fn route(proxy: &Arc<Proxy>, client_ip: &str, http_version: &str, url:
         return Ok(res);
     }
     let host = hostname_of(&url);
-    let config = proxy.config();
-    if !is_intercepted(&config.tls, &host) {
+    if !proxy.decide(client, &host).await {
         proxy.hosts.see(&host, HostOutcome::Tunnelled);
         let (mut parts, body) = req.into_parts();
         parts.headers.remove(REPLAY_HEADER);
         return forward(proxy, parts.method, &url, parts.headers, body).await;
     }
     proxy.hosts.see(&host, HostOutcome::Intercepted);
-    intercept(proxy, &config, client_ip, http_version, url, req).await
+    intercept(proxy, &proxy.config(), client, http_version, url, req).await
 }
 
 /// Send a request upstream as is, streaming both ways.
 async fn forward(proxy: &Proxy, method: Method, url: &str, mut headers: http::HeaderMap, body: Body) -> Result<Response<Body>, BoxError> {
     strip_hop_by_hop(&mut headers);
+    proxy.add_via(&mut headers);
     let mut req = Request::builder().method(method).uri(url).version(Version::HTTP_11).body(body).map_err(boxed)?;
     *req.headers_mut() = headers;
     let res = proxy.client.request(req).await.map_err(boxed)?;
@@ -262,7 +269,7 @@ async fn pause(proxy: &Proxy, id: &str, phase: Phase, info: &RequestInfo, m: &Me
     decision
 }
 
-async fn intercept(proxy: &Arc<Proxy>, config: &Config, client_ip: &str, http_version: &str, url: String, req: Request<Body>) -> Result<Response<Body>, BoxError> {
+async fn intercept(proxy: &Arc<Proxy>, config: &Config, client: &Client, http_version: &str, url: String, req: Request<Body>) -> Result<Response<Body>, BoxError> {
     let flows = &proxy.flows;
     let id = uuid::Uuid::new_v4().to_string();
     let (parts, body) = req.into_parts();
@@ -280,7 +287,8 @@ async fn intercept(proxy: &Arc<Proxy>, config: &Config, client_ip: &str, http_ve
         method: method.clone(),
         url: url.clone(),
         http_version: Some(http_version.into()),
-        client_ip: Some(client_ip.into()),
+        client_ip: Some(client.ip.clone()),
+        app: client.app(proxy).await,
         state: FlowState::Pending,
         error: None,
         request: StoredMessage { headers: req_headers.clone(), body: decoded.clone() },
@@ -385,6 +393,7 @@ async fn intercept(proxy: &Arc<Proxy>, config: &Config, client_ip: &str, http_ve
     };
     let mut h = headers::to_http(&send_headers);
     strip_hop_by_hop(&mut h);
+    proxy.add_via(&mut h);
     *upstream_req.headers_mut() = h;
     let res = match proxy.client.request(upstream_req).await {
         Ok(r) => r,

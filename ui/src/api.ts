@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Config, FlowSummary, HeaderMap, HostInfo, PendingBreakpoint, Rule } from './types';
+import type { AppInfo, Config, FlowSummary, HeaderMap, HostInfo, PendingBreakpoint, Rule } from './types';
 
 export async function api<T = any>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   const res = await fetch(path, {
@@ -18,13 +18,15 @@ export interface LiveState {
   rules: Rule[];
   breakpoints: PendingBreakpoint[];
   hosts: Map<string, HostInfo>;
+  /** Every app seen, by key. */
+  apps: Map<string, AppInfo>;
   /** Undefined until the server says hello. */
   config?: Config;
 }
 
-/** Live flows, rules, paused breakpoints, seen hosts and config over the server's WebSocket, reconnecting on drop. */
+/** Live flows, rules, paused breakpoints, seen hosts and apps, and config over the server's WebSocket, reconnecting on drop. */
 export function useLive(): LiveState {
-  const [state, setState] = useState<LiveState>({ connected: false, flows: new Map(), rules: [], breakpoints: [], hosts: new Map() });
+  const [state, setState] = useState<LiveState>({ connected: false, flows: new Map(), rules: [], breakpoints: [], hosts: new Map(), apps: new Map() });
   const pendingFlows = useRef(new Map<string, FlowSummary>());
 
   useEffect(() => {
@@ -57,6 +59,7 @@ export function useLive(): LiveState {
               rules: data.rules,
               breakpoints: data.breakpoints,
               hosts: new Map((data.hosts as HostInfo[]).map((h) => [h.host, h])),
+              apps: new Map(((data.apps ?? []) as AppInfo[]).map((a) => [a.key, a])),
               config: data.config,
             });
             break;
@@ -85,6 +88,16 @@ export function useLive(): LiveState {
             break;
           case 'hosts-cleared':
             setState((s) => ({ ...s, hosts: new Map() }));
+            break;
+          case 'apps':
+            setState((s) => {
+              const apps = new Map(s.apps);
+              for (const a of data as AppInfo[]) apps.set(a.key, a);
+              return { ...s, apps };
+            });
+            break;
+          case 'apps-cleared':
+            setState((s) => ({ ...s, apps: new Map() }));
             break;
           case 'config':
             setState((s) => ({ ...s, config: data }));

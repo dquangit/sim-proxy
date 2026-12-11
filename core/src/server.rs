@@ -74,6 +74,7 @@ pub fn init_crypto() {
 
 pub async fn start(opts: ServerOptions) -> Result<Server, StartError> {
     init_crypto();
+    crate::raise_fd_limit();
     let bus = events::bus();
     let ca = Ca::load_or_create().map_err(StartError::Other)?;
     let proxy = Proxy::new(

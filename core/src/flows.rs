@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::{
+    apps::ClientApp,
     events::{emit, Bus, Event},
     headers::{self, HeaderMap},
     url::Url,
@@ -48,6 +49,8 @@ pub struct Flow {
     pub url: String,
     pub http_version: Option<String>,
     pub client_ip: Option<String>,
+    /// The app that sent it, when known.
+    pub app: Option<ClientApp>,
     pub state: FlowState,
     pub error: Option<String>,
     /// What the app sent.
@@ -82,6 +85,8 @@ pub struct FlowSummary {
     pub content_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<ClientApp>,
     pub tags: Vec<String>,
 }
 
@@ -141,6 +146,7 @@ pub fn summarize(flow: &Flow) -> FlowSummary {
         error: flow.error.clone(),
         content_type: flow.response.as_ref().and_then(|r| headers::get(&r.headers, "content-type")).filter(|t| !t.is_empty()),
         size: flow.response.as_ref().map(|r| r.body.len()),
+        app: flow.app.clone(),
         tags: flow.tags.clone(),
     }
 }
@@ -323,6 +329,7 @@ mod tests {
             url: format!("https://h/{id}"),
             http_version: None,
             client_ip: None,
+            app: None,
             state: FlowState::Pending,
             error: None,
             request: StoredMessage::default(),

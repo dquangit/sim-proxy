@@ -68,6 +68,8 @@ export interface FlowSummary {
   error?: string;
   contentType?: string;
   size?: number;
+  /** The app that sent it, when sim-proxy could tell. */
+  app?: ClientApp;
   tags: string[];
 }
 
@@ -126,7 +128,29 @@ export interface ComposeDraft {
 
 export interface Config {
   tls: { mode: 'all' | 'only'; passthrough: string[]; interceptOnly: string[] };
+  /** App keys; `*` matches anything. A request is intercepted only when its app and its host both are. */
+  apps: { mode: 'all' | 'only'; except: string[]; only: string[] };
   noCache: boolean;
+}
+
+export type AppKind = 'simulator' | 'mac' | 'android' | 'device' | 'unknown';
+
+export interface ClientApp {
+  /** `simulator:MyApp`, `mac:Firefox`, `android:adb`, `device:192.168.1.23`. */
+  key: string;
+  name: string;
+  kind: AppKind;
+  /** The simulator's device name, when known. */
+  detail?: string | null;
+}
+
+export interface AppInfo extends ClientApp {
+  firstSeen: number;
+  lastSeen: number;
+  /** Requests decrypted and recorded. */
+  intercepted: number;
+  /** Connections passed through without decrypting. */
+  tunnelled: number;
 }
 
 export interface HostInfo {

@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::{
     flows::body_view,
     headers::{self, HeaderMap},
-    proxy::{decode_body, route, Proxy, MAX_BODY, REPLAY_HEADER},
+    proxy::{decode_body, route, Client, Proxy, MAX_BODY, REPLAY_HEADER},
     url::Url,
 };
 
@@ -46,7 +46,7 @@ pub async fn replay(proxy: &Arc<Proxy>, req: ReplayRequest) -> Result<Value, Str
     *out.body_mut() = http_body_util::BodyExt::boxed(http_body_util::BodyExt::map_err(http_body_util::Full::new(bytes::Bytes::from(body)), |never| match never {}));
 
     let started = Instant::now();
-    let res = route(proxy, "127.0.0.1", "1.1", url.to_url_string(), out).await.map_err(|e| format!("The request failed: {e}"))?;
+    let res = route(proxy, &Client::local(), "1.1", url.to_url_string(), out).await.map_err(|e| format!("The request failed: {e}"))?;
     let (parts, body) = res.into_parts();
     let raw = crate::proxy::collect_body(body, MAX_BODY).await.map_err(|e| format!("Reading the response failed: {e}"))?;
     let res_headers = headers::from_http(&parts.headers);

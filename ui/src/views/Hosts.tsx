@@ -1,11 +1,14 @@
 import { useMemo, useState } from 'react';
 import { api } from '../api';
+import { copyText, useContextMenu, type MenuItem } from '../ContextMenu';
 import { activeList, addPattern, coveringPattern, isIntercepted, parentWildcard, removePattern, toggleHost } from '../hosts';
-import type { Config, HostInfo } from '../types';
+import type { AppInfo, Config, HostInfo } from '../types';
+import { AppsSection } from './AppsSection';
 
 interface Props {
   config?: Config;
   hosts: Map<string, HostInfo>;
+  apps: Map<string, AppInfo>;
   saving: boolean;
   onSave: (config: Config) => void;
 }
@@ -20,8 +23,9 @@ function ago(t: number) {
   return new Date(t).toLocaleTimeString();
 }
 
-export function Hosts({ config, hosts, saving, onSave }: Props) {
+export function Hosts({ config, hosts, apps, saving, onSave }: Props) {
   const [draft, setDraft] = useState('');
+  const menu = useContextMenu();
   const [filter, setFilter] = useState('');
   const [show, setShow] = useState<'all' | 'intercepted' | 'tunnelled'>('all');
 
@@ -45,8 +49,24 @@ export function Hosts({ config, hosts, saving, onSave }: Props) {
     setDraft('');
   };
 
+  const hostMenu = (host: string): MenuItem[] => {
+    const on = isIntercepted(tls, host);
+    const action = toggleHost(config, host);
+    const parent = parentWildcard(host);
+    const via = coveringPattern(list, host);
+    return [
+      { label: action.label.startsWith('Remove') ? action.label : `${action.label} ${host}`, title: action.title, disabled: saving, onClick: () => onSave(action.next) },
+      parent && !list.includes(parent) && !via
+        ? { label: `${on ? 'Stop intercepting' : 'Intercept'} ${parent}`, disabled: saving, onClick: () => onSave(addPattern(config, parent)) }
+        : 'separator',
+      'separator',
+      { label: 'Copy host', onClick: () => void copyText(host) },
+    ];
+  };
+
   return (
     <div className="hosts">
+      <AppsSection config={config} apps={apps} saving={saving} onSave={onSave} ago={ago} />
       <section className="card">
         <h3>Which hosts to intercept</h3>
         <div className="segmented">
@@ -138,7 +158,7 @@ export function Hosts({ config, hosts, saving, onSave }: Props) {
                 // Offer the domain-wide wildcard only when adding it would flip this host.
                 const offerParent = parent && !list.includes(parent) && !via;
                 return (
-                  <tr key={h.host}>
+                  <tr key={h.host} onContextMenu={(e) => menu.open(e, hostMenu(h.host))}>
                     <td className="ellipsis mono" title={h.host}>
                       {h.host}
                     </td>
@@ -169,6 +189,7 @@ export function Hosts({ config, hosts, saving, onSave }: Props) {
           </table>
         )}
       </section>
+      {menu.element}
     </div>
   );
 }

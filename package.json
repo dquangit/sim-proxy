@@ -1,7 +1,7 @@
 {
   "name": "sim-proxy",
   "productName": "sim-proxy",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Inspect and edit HTTP(S) traffic from iOS simulators and Android emulators",
   "license": "MIT",
   "private": true,

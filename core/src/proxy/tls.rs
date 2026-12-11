@@ -17,11 +17,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use super::{
     body::{empty, Body},
     handler::{serve, Ctx},
-    Proxy,
+    Client, Proxy,
 };
 use crate::{
     flows::{Flow, FlowState, StoredMessage},
-    hosts::{is_intercepted, HostOutcome},
+    hosts::HostOutcome,
     now_ms,
     url::split_host_port,
 };
@@ -29,29 +29,36 @@ use crate::{
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Answer the CONNECT, then handle the tunnel once the client starts using it.
-pub(super) fn connect(proxy: Arc<Proxy>, client_ip: String, req: Request<Incoming>) -> Response<Body> {
+pub(super) fn connect(proxy: Arc<Proxy>, client: Client, req: Request<Incoming>) -> Response<Body> {
     let Some((host, port)) = req.uri().authority().and_then(|a| split_host_port(a.as_str())) else {
         let mut res = Response::new(empty());
         *res.status_mut() = StatusCode::BAD_REQUEST;
         return res;
     };
     let port = port.unwrap_or(443);
+    if port == proxy.port() && crate::certpage::own_names().contains(&host.to_ascii_lowercase()) {
+        // A tunnel to ourselves would only lead back here.
+        proxy.log_loop(&host);
+        let mut res = Response::new(empty());
+        *res.status_mut() = StatusCode::LOOP_DETECTED;
+        return res;
+    }
     tokio::spawn(async move {
         if let Ok(upgraded) = hyper::upgrade::on(req).await {
-            tunnel(proxy, client_ip, host, port, TokioIo::new(upgraded)).await;
+            tunnel(proxy, client, host, port, TokioIo::new(upgraded)).await;
         }
     });
     Response::new(empty())
 }
 
-async fn tunnel(proxy: Arc<Proxy>, client_ip: String, host: String, port: u16, mut stream: TokioIo<Upgraded>) {
+async fn tunnel(proxy: Arc<Proxy>, client: Client, host: String, port: u16, mut stream: TokioIo<Upgraded>) {
     let mut buf = BytesMut::with_capacity(4096);
     if !matches!(stream.read_buf(&mut buf).await, Ok(n) if n > 0) {
         return;
     }
     if buf[0] != 0x16 {
         // Not TLS: plain HTTP through the tunnel (e.g. ws:// on port 80).
-        let ctx = Ctx { client_ip, scheme: "http", target: Some(authority(&host, port)) };
+        let ctx = Ctx { client, scheme: "http", target: Some(authority(&host, port)) };
         serve(proxy, Prefixed::new(buf.freeze(), stream), ctx, false).await;
         return;
     }
@@ -68,22 +75,22 @@ async fn tunnel(proxy: Arc<Proxy>, client_ip: String, host: String, port: u16, m
         return;
     }
     let name = server_name(&buf).unwrap_or_else(|| host.clone());
-    if !is_intercepted(&proxy.config().tls, &name) {
+    if !proxy.decide(&client, &name).await {
         proxy.hosts.see(&name, HostOutcome::Tunnelled);
         pass_through(&host, port, buf.freeze(), stream).await;
         return;
     }
     let config = match proxy.ca.server_config(&name) {
         Ok(c) => c,
-        Err(e) => return tls_error(&proxy, &client_ip, &name, format!("Could not make a certificate for {name}: {e}")),
+        Err(e) => return tls_error(&proxy, &client, &name, format!("Could not make a certificate for {name}: {e}")).await,
     };
     let accept = tokio_rustls::TlsAcceptor::from(config).accept(Prefixed::new(buf.freeze(), stream));
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, accept).await {
-        Err(_) => tls_error(&proxy, &client_ip, &name, message("handshake-timeout")),
-        Ok(Err(e)) => tls_error(&proxy, &client_ip, &name, message(classify(&e))),
+        Err(_) => tls_error(&proxy, &client, &name, message("handshake-timeout")).await,
+        Ok(Err(e)) => tls_error(&proxy, &client, &name, message(classify(&e))).await,
         Ok(Ok(tls)) => {
             let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
-            let ctx = Ctx { client_ip, scheme: "https", target: Some(authority(&name, port)) };
+            let ctx = Ctx { client, scheme: "https", target: Some(authority(&name, port)) };
             serve(proxy, tls, ctx, h2).await;
         }
     }
@@ -141,8 +148,9 @@ fn message(cause: &str) -> String {
     }
 }
 
-fn tls_error(proxy: &Proxy, client_ip: &str, host: &str, error: String) {
+async fn tls_error(proxy: &Proxy, client: &Client, host: &str, error: String) {
     proxy.hosts.see(host, HostOutcome::TlsError);
+    let app = client.app(proxy).await;
     let now = now_ms();
     proxy.flows.add(Flow {
         id: uuid::Uuid::new_v4().to_string(),
@@ -151,7 +159,8 @@ fn tls_error(proxy: &Proxy, client_ip: &str, host: &str, error: String) {
         method: "TLS".into(),
         url: host.into(),
         http_version: None,
-        client_ip: Some(client_ip.into()),
+        client_ip: Some(client.ip.clone()),
+        app,
         state: FlowState::TlsError,
         error: Some(error),
         request: StoredMessage::default(),

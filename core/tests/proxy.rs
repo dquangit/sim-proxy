@@ -12,10 +12,11 @@ use hyper::{body::Incoming, service::service_fn, Request, Response};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use serde_json::{json, Value};
 use sim_proxy_core::{
+    apps::AppKind,
     breakpoints::{BreakpointManager, Decision, EditedMessage},
     ca::Ca,
     certpage::lan_addresses,
-    config::{Config, TlsConfig, TlsMode},
+    config::{AppsConfig, AppsMode, Config, TlsConfig, TlsMode},
     events,
     flows::{Flow, FlowState, FlowStore},
     headers,
@@ -332,7 +333,7 @@ async fn fails_a_request_with_a_rewrite_rule() {
 }
 
 fn only(hosts: &[&str]) -> Config {
-    Config { tls: TlsConfig { mode: TlsMode::Only, passthrough: vec![], intercept_only: hosts.iter().map(|h| h.to_string()).collect() }, no_cache: false }
+    Config { tls: TlsConfig { mode: TlsMode::Only, passthrough: vec![], intercept_only: hosts.iter().map(|h| h.to_string()).collect() }, ..Config::default() }
 }
 
 #[tokio::test]
@@ -501,4 +502,121 @@ async fn never_serves_the_private_key() {
     for path in ["/ca.key", "/../ca.key", "/ca.pem?key=1"] {
         assert!(!direct(&fx, "127.0.0.1", path).await.text().await.unwrap().contains("PRIVATE KEY"));
     }
+}
+
+/// Stands in for whatever on the Mac sends port-80 traffic back to the system proxy: every
+/// connection to the returned port is piped into the proxy. Counts the connections.
+async fn redirect_to(proxy_port: u16) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = count.clone();
+    tokio::spawn(async move {
+        while let Ok((mut inbound, _)) = listener.accept().await {
+            c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                if let Ok(mut outbound) = tokio::net::TcpStream::connect(("127.0.0.1", proxy_port)).await {
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                }
+            });
+        }
+    });
+    (port, count)
+}
+
+#[tokio::test]
+async fn stops_a_request_that_comes_back_to_the_proxy() {
+    let fx = fixture().await;
+    let (port, connections) = redirect_to(fx.proxy.port()).await;
+    let url = format!("http://127.0.0.1:{port}/loop");
+    for config in [Config::default(), only(&["*.example.test"])] {
+        fx.proxy.set_config(config);
+        let started = std::time::Instant::now();
+        let res = fx.client.get(&url).timeout(Duration::from_secs(5)).send().await.unwrap();
+        assert_eq!(res.status(), 508);
+        assert!(res.text().await.unwrap().contains("came back to sim-proxy"));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+    assert!(connections.load(std::sync::atomic::Ordering::SeqCst) <= 2, "one pass per request, not a loop");
+}
+
+#[tokio::test]
+async fn marks_forwarded_requests_with_its_own_via() {
+    let fx = fixture().await;
+    fx.get("/profile").await;
+    fx.proxy.set_config(only(&["*.example.test"]));
+    fx.get("/profile").await;
+    let seen = fx.seen();
+    assert_eq!(seen.len(), 2);
+    for s in seen {
+        let via: Vec<_> = s.headers.get_all("via").iter().map(|v| v.to_str().unwrap().to_string()).collect();
+        assert_eq!(via.len(), 1, "{via:?}");
+        assert!(via[0].starts_with("1.1 sim-proxy-"), "{via:?}");
+    }
+}
+
+#[tokio::test]
+async fn passes_on_a_request_that_went_through_another_sim_proxy() {
+    let fx = fixture().await;
+    let res = fx.client.get(format!("{}/profile", fx.upstream)).header("via", "1.1 sim-proxy-someone-else").send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(fx.seen()[0].headers.get_all("via").iter().count(), 2);
+}
+
+#[tokio::test]
+async fn refuses_a_tunnel_to_itself() {
+    let fx = fixture().await;
+    let port = fx.proxy.port();
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    s.write_all(format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).await.unwrap();
+    let mut buf = [0u8; 64];
+    let n = tokio::time::timeout(Duration::from_secs(3), s.read(&mut buf)).await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 508"), "{}", String::from_utf8_lossy(&buf[..n]));
+}
+
+fn only_apps(apps: &[&str]) -> Config {
+    Config { apps: AppsConfig { mode: AppsMode::Only, only: apps.iter().map(|a| a.to_string()).collect(), ..AppsConfig::default() }, ..Config::default() }
+}
+
+#[tokio::test]
+async fn intercepts_only_the_chosen_apps() {
+    let fx = fixture().await;
+    // Every app: intercepted, and the flow says which app sent it (this test process).
+    assert_eq!(fx.get("/profile").await.status(), 200);
+    let app = fx.done_flow().await.app.expect("the flow names its app");
+    assert_eq!(app.kind, AppKind::Mac);
+    let seen = wait_for(|| fx.proxy.apps.list().into_iter().find(|a| a.app.key == app.key)).await;
+    assert_eq!(seen.intercepted, 1);
+
+    // Only another app: this one's HTTPS is tunnelled (the client sees the backend's own
+    // certificate) and plain HTTP is passed on, neither recorded.
+    fx.proxy.flows.clear();
+    fx.proxy.set_config(only_apps(&["simulator:*"]));
+    let res = fx.client.get(format!("{}/profile", fx.upstream_https)).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(fx.get("/profile").await.status(), 200);
+    assert!(fx.proxy.flows.all().is_empty());
+    let seen = fx.proxy.apps.list().into_iter().find(|a| a.app.key == app.key).unwrap();
+    assert_eq!((seen.intercepted, seen.tunnelled), (1, 2));
+
+    // Listing this app intercepts it again.
+    fx.proxy.set_config(only_apps(&[app.key.as_str()]));
+    assert_eq!(fx.get("/profile").await.status(), 200);
+    assert_eq!(fx.done_flow().await.app.unwrap().key, app.key);
+
+    // Every app except this one: passed on again.
+    fx.proxy.flows.clear();
+    fx.proxy.set_config(Config { apps: AppsConfig { except: vec![app.key.clone()], ..AppsConfig::default() }, ..Config::default() });
+    assert_eq!(fx.get("/profile").await.status(), 200);
+    assert!(fx.proxy.flows.all().is_empty());
+}
+
+#[tokio::test]
+async fn replays_are_not_filtered_by_app() {
+    let fx = fixture().await;
+    fx.proxy.set_config(only_apps(&["simulator:nothing-here"]));
+    let req = ReplayRequest { method: "GET".into(), url: format!("{}/profile", fx.upstream), headers: Default::default(), body: None };
+    replay(&fx.proxy, req).await.unwrap();
+    let flow = fx.done_flow().await;
+    assert!(flow.app.is_none());
 }

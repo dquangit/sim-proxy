@@ -11,6 +11,8 @@ It's a small Mac app (about 10 MB) in the same family as Charles and Proxyman, m
 - **Rewrite**: let the real response through, but change a field, a header or the status, add a delay, or drop the connection.
 - **Breakpoints**: pause a request or response, edit it by hand, then let it go.
 - **Hosts**: pick which hosts to intercept. Hosts that pin their certificates can go straight through, untouched.
+- **Apps**: pick which apps to intercept, too. Turn on the Mac proxy for the simulator and your Mac browser keeps working, because sim-proxy only decrypts the apps you chose.
+- **Right-click** anything (a request, a host, an app, a rule) for the shortcut you were about to go looking for.
 
 ## Install
 

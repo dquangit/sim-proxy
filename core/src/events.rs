@@ -1,7 +1,7 @@
 //! Everything the UI hears about live, as `{ "type": ..., "data": ... }` messages.
 use serde::Serialize;
 
-use crate::{breakpoints::PendingView, config::Config, flows::FlowSummary, hosts::HostInfo};
+use crate::{apps::AppInfo, breakpoints::PendingView, config::Config, flows::FlowSummary, hosts::HostInfo};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "kebab-case")]
@@ -14,6 +14,11 @@ pub enum Event {
     HostChanged(HostInfo),
     Hosts(Vec<HostInfo>),
     HostsCleared,
+    /// One app's counters changed. Batched like hosts, into `apps` messages.
+    #[serde(skip)]
+    AppChanged(AppInfo),
+    Apps(Vec<AppInfo>),
+    AppsCleared,
     Config(Config),
     Rules(Vec<serde_json::Value>),
     BreakpointAdded(PendingView),
