@@ -3984,7 +3984,7 @@ dependencies = [
 
 [[package]]
 name = "sim-proxy-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde_json",
  "sim-proxy-core",
@@ -4000,7 +4000,7 @@ dependencies = [
 
 [[package]]
 name = "sim-proxy-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
