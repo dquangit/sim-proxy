@@ -167,10 +167,6 @@ textarea {
   border-radius: 6px;
   padding: 4px 8px;
 }
-textarea {
-  width: 100%;
-  resize: vertical;
-}
 input:focus,
 select:focus,
 textarea:focus {
@@ -539,12 +535,6 @@ table.kv {
   word-break: break-all;
 }
 
-.body-tools {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  margin-bottom: 4px;
-}
 pre.code {
   font-family: var(--mono);
   font-size: 12px;
@@ -890,16 +880,8 @@ pre.log div {
 .message-title .right {
   margin-left: auto;
 }
-.message-pane pre.code {
-  max-height: none;
-}
-/* In tabs layout, drag the body box's corner to change its height. Once the user has
-   resized it (the browser sets an inline height), lift the default cap. */
-.detail:not(.fill) .body pre.code {
-  resize: vertical;
-  min-height: 60px;
-}
-.detail:not(.fill) .body pre.code[style*='height'] {
+.message-pane pre.code,
+.message-pane .code-box {
   max-height: none;
 }
 button.link.disclosure {
@@ -917,9 +899,6 @@ button.link.disclosure {
 .action-row.wide .json-edit {
   flex: 1 1 100%;
   order: 3;
-}
-.json-edit textarea {
-  width: 100%;
 }
 .json-changes {
   margin-top: 6px;
@@ -1022,4 +1001,56 @@ button.link.disclosure {
 }
 .c-app {
   width: 140px;
+}
+
+/* ---------- Code editor (bodies and headers) ---------- */
+.code-editor {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.code-tools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+.code-tools .spacer {
+  flex: 1;
+}
+.code-tools button.link {
+  padding: 0;
+}
+/* Drag the corner to change the height. Once the user has resized it (the browser sets an
+   inline height), lift the default cap. */
+.code-box {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  resize: vertical;
+  min-height: calc(var(--lines, 4) * 18px + 14px);
+  max-height: 70vh;
+  background: var(--bg);
+}
+.code-box[style*='height'] {
+  max-height: none;
+}
+/* Keep a long header list from pushing the body off screen. */
+.code-editor.headers .code-box:not([style*='height']) {
+  max-height: calc(20 * 18px + 14px);
+}
+.code-box:focus-within {
+  outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-color: var(--accent);
+}
+.code-editor.readonly .code-box,
+.code-editor.readonly .code-box .cm-editor {
+  background: var(--bg-2);
+}
+.code-editor.readonly .code-box:focus-within {
+  outline: none;
+  border-color: var(--border);
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { headersToText, newId, textToHeaders } from '../api';
+import { CodeEditor } from '../CodeEditor';
 import { useContextMenu, type MenuItem } from '../ContextMenu';
 import { jsonChanges, preview } from '../jsonEdit';
 import type { Match, Phase, RewriteAction, Rule } from '../types';
@@ -248,28 +249,30 @@ function MockFields({ rule, update }: { rule: Extract<Rule, { type: 'mock' }>; u
           Delay (ms) <input className="mono short" type="number" value={rule.delayMs ?? 0} onChange={(e) => update({ delayMs: Number(e.target.value) || undefined })} />
         </label>
       </div>
-      <label className="field">
-        Headers <span className="muted small">(content-type is guessed when missing)</span>
-        <textarea
-          className="mono"
-          rows={3}
+      <div className="field">
+        <span>Headers <span className="muted small">(content-type is guessed when missing)</span></span>
+        <CodeEditor
+          className="headers"
           value={headers}
-          onChange={(e) => {
-            setHeaders(e.target.value);
-            const h = textToHeaders(e.target.value);
+          json={false}
+          minLines={3}
+          aria-label="Mock headers"
+          onChange={(next) => {
+            setHeaders(next);
+            const h = textToHeaders(next);
             update({ headers: Object.fromEntries(Object.entries(h).map(([k, v]) => [k, Array.isArray(v) ? v.join(', ') : v])) });
           }}
         />
-      </label>
+      </div>
       <label className="field">
         Body file <span className="muted small">(absolute path on this Mac; replaces the body below, read on every request)</span>
         <input className="mono" placeholder="/Users/me/mocks/stores-empty.json" value={rule.bodyFile ?? ''} onChange={(e) => update({ bodyFile: e.target.value || undefined })} />
       </label>
       {!rule.bodyFile && (
-        <label className="field">
-          Body
-          <textarea className="mono" rows={18} spellCheck={false} value={rule.body} onChange={(e) => update({ body: e.target.value })} />
-        </label>
+        <div className="field">
+          <span>Body</span>
+          <CodeEditor value={rule.body} onChange={(body) => update({ body })} minLines={10} aria-label="Mock body" />
+        </div>
       )}
     </fieldset>
   );
@@ -425,7 +428,7 @@ function ActionFields({ action: a, onChange }: { action: RewriteAction; onChange
         </>
       );
     case 'setBody':
-      return <textarea className="mono grow" rows={4} value={a.body} onChange={(e) => onChange({ ...a, body: e.target.value })} />;
+      return <CodeEditor className="grow" value={a.body} onChange={(body) => onChange({ ...a, body })} minLines={4} aria-label="New body" />;
     case 'delay':
       return (
         <label className="field inline">
@@ -451,16 +454,16 @@ function JsonEditFields({ action: a, onChange }: { action: Extract<RewriteAction
 
   return (
     <div className="json-edit">
-      <textarea
-        className="mono"
-        rows={Math.min(28, Math.max(8, text.split('\n').length + 1))}
-        spellCheck={false}
+      <CodeEditor
         value={text}
+        json
+        minLines={8}
         placeholder='{ "user": { "firstName": "Test" } }'
-        onChange={(e) => {
-          setText(e.target.value);
+        aria-label="Edited JSON"
+        onChange={(next) => {
+          setText(next);
           try {
-            onChange({ ...a, edited: JSON.parse(e.target.value || '{}') });
+            onChange({ ...a, edited: JSON.parse(next || '{}') });
             setError(undefined);
           } catch (err: any) {
             setError(err.message);
@@ -519,15 +522,16 @@ function HeadersEditFields({ action: a, onChange }: { action: Extract<RewriteAct
 
   return (
     <div className="json-edit">
-      <textarea
-        className="mono"
-        rows={Math.min(20, Math.max(4, text.split('\n').length + 1))}
-        spellCheck={false}
+      <CodeEditor
+        className="headers"
         value={text}
+        json={false}
+        minLines={4}
         placeholder={'authorization: Bearer expired\ncache-control: no-store'}
-        onChange={(e) => {
-          setText(e.target.value);
-          onChange({ ...a, edited: textToHeaders(e.target.value) });
+        aria-label="Edited headers"
+        onChange={(next) => {
+          setText(next);
+          onChange({ ...a, edited: textToHeaders(next) });
         }}
       />
       <div className="json-changes">

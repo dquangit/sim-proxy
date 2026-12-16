@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, headersToText, prettyJson, textToHeaders } from '../api';
+import { CodeEditor } from '../CodeEditor';
 import type { Decision, PendingBreakpoint } from '../types';
 import { Split } from '../Split';
 
@@ -88,14 +89,14 @@ function Editor({ item }: { item: PendingBreakpoint }) {
         </label>
       )}
 
-      <label className="field">
-        Headers <span className="muted small">(one "name: value" per line)</span>
-        <textarea className="mono" rows={Math.min(14, headers.split('\n').length + 1)} value={headers} onChange={(e) => setHeaders(e.target.value)} />
-      </label>
-      <label className="field">
-        Body {isBinary && <span className="muted small">(binary, shown as base64)</span>}
-        <textarea className="mono" rows={16} value={body} onChange={(e) => setBody(e.target.value)} spellCheck={false} />
-      </label>
+      <div className="field">
+        <span>Headers <span className="muted small">(one "name: value" per line)</span></span>
+        <CodeEditor className="headers" value={headers} onChange={setHeaders} json={false} minLines={3} aria-label="Headers" />
+      </div>
+      <div className="field">
+        <span>Body {isBinary && <span className="muted small">(binary, shown as base64)</span>}</span>
+        <CodeEditor value={body} onChange={setBody} json={isBinary ? false : undefined} minLines={8} aria-label="Body" />
+      </div>
 
       <div className="actions">
         <button className="primary" onClick={() => send({ action: 'resume', message: edited() })}>
@@ -114,14 +115,14 @@ function Editor({ item }: { item: PendingBreakpoint }) {
           <label className="field inline">
             Status <input className="mono short" value={reply.status} onChange={(e) => setReply({ ...reply, status: e.target.value })} />
           </label>
-          <label className="field">
-            Headers
-            <textarea className="mono" rows={3} value={reply.headers} onChange={(e) => setReply({ ...reply, headers: e.target.value })} />
-          </label>
-          <label className="field">
-            Body
-            <textarea className="mono" rows={8} value={reply.body} onChange={(e) => setReply({ ...reply, body: e.target.value })} />
-          </label>
+          <div className="field">
+            <span>Headers</span>
+            <CodeEditor className="headers" value={reply.headers} onChange={(h) => setReply((r) => ({ ...r, headers: h }))} json={false} minLines={3} aria-label="Reply headers" />
+          </div>
+          <div className="field">
+            <span>Body</span>
+            <CodeEditor value={reply.body} onChange={(b) => setReply((r) => ({ ...r, body: b }))} minLines={6} aria-label="Reply body" />
+          </div>
           <button
             className="primary"
             onClick={() => send({ action: 'reply', message: { statusCode: Number(reply.status), headers: textToHeaders(reply.headers), body: reply.body } })}

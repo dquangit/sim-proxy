@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { formatSize, headersToText, prettyJson, useStoredState } from '../api';
+import { CodeEditor } from '../CodeEditor';
 import type { BodyView, HeaderMap } from '../types';
 
 /** A header table. `collapsible` puts it under a "Headers (n)" toggle that's remembered across flows. */
@@ -33,30 +34,6 @@ export function Headers({ headers, collapsible }: { headers: HeaderMap; collapsi
   );
 }
 
-/** Colour JSON tokens. Input is already pretty-printed, so a regex pass is enough. */
-function highlightJson(text: string) {
-  const parts: React.ReactNode[] = [];
-  const re = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  let i = 0;
-  while ((m = re.exec(text))) {
-    if (m.index > last) parts.push(text.slice(last, m.index));
-    if (m[1]) {
-      parts.push(
-        <span key={i++} className={m[2] ? 'j-key' : 'j-str'}>
-          {m[1]}
-        </span>,
-      );
-      if (m[2]) parts.push(m[2]);
-    } else if (m[3]) parts.push(<span key={i++} className="j-lit">{m[3]}</span>);
-    else parts.push(<span key={i++} className="j-num">{m[4]}</span>);
-    last = re.lastIndex;
-  }
-  parts.push(text.slice(last));
-  return parts;
-}
-
 export function Body({ body, headers }: { body: BodyView; headers: HeaderMap }) {
   const [raw, setRaw] = useState(false);
   const type = String(headers['content-type'] ?? '');
@@ -68,21 +45,27 @@ export function Body({ body, headers }: { body: BodyView; headers: HeaderMap }) 
     if (type.startsWith('image/')) return <img className="preview" src={`data:${type};base64,${body.text}`} alt="" />;
     return <p className="muted">Binary body, {formatSize(body.size)} ({type || 'unknown type'})</p>;
   }
-  const large = body.text.length > 300_000;
   return (
     <div className="body">
-      <div className="body-tools">
-        <span className="muted">{formatSize(body.size)}</span>
-        {isJson && !large && (
-          <button className="link" onClick={() => setRaw(!raw)}>
-            {raw ? 'Pretty' : 'Raw'}
-          </button>
-        )}
-        <button className="link" onClick={() => navigator.clipboard.writeText(raw ? body.text : pretty)}>
-          Copy
-        </button>
-      </div>
-      <pre className="code">{isJson && !raw && !large ? highlightJson(pretty) : raw ? body.text : pretty}</pre>
+      <CodeEditor
+        value={raw ? body.text : pretty}
+        json={isJson && !raw}
+        minLines={1}
+        aria-label="Body"
+        tools={
+          <>
+            <span className="muted">{formatSize(body.size)}</span>
+            {isJson && (
+              <button className="link" onClick={() => setRaw(!raw)}>
+                {raw ? 'Pretty' : 'Raw'}
+              </button>
+            )}
+            <button className="link" onClick={() => navigator.clipboard.writeText(raw ? body.text : pretty)}>
+              Copy
+            </button>
+          </>
+        }
+      />
     </div>
   );
 }
