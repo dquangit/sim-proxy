@@ -249,7 +249,7 @@ fn from_edited(m: &EditedMessage, base: &Message) -> Message {
         url: m.url.clone().or_else(|| base.url.clone()),
         status_code: m.status_code.or(base.status_code),
         headers: lower_keys(&m.headers),
-        body: m.body_bytes(),
+        body: m.body_bytes().unwrap_or_else(|| base.body.clone()),
     }
 }
 
@@ -339,7 +339,7 @@ async fn intercept(proxy: &Arc<Proxy>, config: &Config, client: &Client, http_ve
             }
             Decision::Reply { message } => {
                 flows.tag(&id, "replied at breakpoint");
-                let body = message.body_bytes();
+                let body = message.body_bytes().unwrap_or_default();
                 let h = drop_length_headers(&lower_keys(&message.headers));
                 return Ok(guard.respond(message.status_code.unwrap_or(200), None, &h, body.clone(), body));
             }

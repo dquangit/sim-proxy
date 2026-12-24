@@ -273,7 +273,7 @@ async fn pauses_a_request_at_a_breakpoint_and_sends_the_edited_version() {
     assert_eq!(fx.proxy.flows.get(&bp.flow_id).unwrap().state, FlowState::Paused);
     let mut h = bp.message.headers.clone();
     h.insert("x-edited".into(), "yes".into());
-    let edited = EditedMessage { url: Some(format!("{}/edited", fx.upstream)), headers: h, body: "edited body".into(), ..Default::default() };
+    let edited = EditedMessage { url: Some(format!("{}/edited", fx.upstream)), headers: h, body: Some("edited body".into()), ..Default::default() };
     assert!(fx.proxy.breakpoints.decide(&bp.id, Decision::Resume { message: Some(edited) }));
     assert_eq!(pending.await.unwrap()["echo"], "edited body");
     let seen = fx.seen();
@@ -289,10 +289,59 @@ async fn pauses_a_response_at_a_breakpoint_and_returns_the_edited_one() {
     let pending = tokio::spawn(async move { f.get("/profile").await });
     let bp = fx.paused().await;
     let h = headers::from_json(&json!({ "content-type": "text/plain" }));
-    fx.proxy.breakpoints.decide(&bp.id, Decision::Resume { message: Some(EditedMessage { status_code: Some(401), headers: h, body: "nope".into(), ..Default::default() }) });
+    fx.proxy.breakpoints.decide(&bp.id, Decision::Resume { message: Some(EditedMessage { status_code: Some(401), headers: h, body: Some("nope".into()), ..Default::default() }) });
     let res = pending.await.unwrap();
     assert_eq!(res.status(), 401);
     assert_eq!(res.text().await.unwrap(), "nope");
+}
+
+#[tokio::test]
+async fn keeps_the_original_body_when_only_the_headers_were_edited_at_a_breakpoint() {
+    let fx = Arc::new(fixture().await);
+    fx.rules(json!([rule(json!({ "name": "bp", "type": "breakpoint", "phases": ["response"] }))]));
+    let f = fx.clone();
+    let pending = tokio::spawn(async move { f.get("/gzip").await });
+    let bp = fx.paused().await;
+    let mut headers = bp.message.headers.clone();
+    headers.insert("x-edited".into(), "yes".into());
+    fx.proxy.breakpoints.decide(&bp.id, Decision::Resume { message: Some(EditedMessage { headers, ..Default::default() }) });
+    let res = pending.await.unwrap();
+    assert_eq!(res.headers()["x-edited"], "yes");
+    assert_eq!(res.text().await.unwrap(), r#"{"points":120,"name":"Ann"}"#);
+}
+
+/// The UI hears about changes from a task that can fall behind; what it missed must still arrive.
+#[tokio::test]
+async fn starts_the_ui_over_after_a_burst_it_could_not_follow() {
+    let fx = fixture().await;
+    let (port, _task) = sim_proxy_core::api::start(fx.proxy.clone(), 0, false).await.unwrap();
+    let mut ws = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    ws.write_all(
+        b"GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: MDAwMDAwMDAwMDAwMDAwMA==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let mut heard = String::new();
+    async fn hear(ws: &mut tokio::net::TcpStream, heard: &mut String, what: &str) {
+        let mut buf = [0; 4096];
+        while !heard.contains(what) {
+            let n = tokio::time::timeout(Duration::from_secs(5), ws.read(&mut buf)).await.unwrap_or_else(|_| panic!("never heard {what}")).unwrap();
+            assert_ne!(n, 0, "closed before {what}");
+            heard.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+    }
+    hear(&mut ws, &mut heard, r#""noCache":false"#).await;
+
+    // Nothing else runs until the next await, so the change is pushed out before anyone reads it.
+    let config = Config { no_cache: true, ..Config::default() };
+    fx.proxy.set_config(config.clone());
+    events::emit(&fx.proxy.bus, events::Event::Config(config));
+    for _ in 0..5000 {
+        events::emit(&fx.proxy.bus, events::Event::FlowsCleared);
+    }
+    heard.clear();
+    hear(&mut ws, &mut heard, r#""noCache":true"#).await;
+    assert!(heard.contains(r#""type":"hello""#));
 }
 
 #[tokio::test]
@@ -302,7 +351,7 @@ async fn replies_from_a_request_breakpoint_without_calling_upstream() {
     let f = fx.clone();
     let pending = tokio::spawn(async move { f.get("/profile").await });
     let bp = fx.paused().await;
-    fx.proxy.breakpoints.decide(&bp.id, Decision::Reply { message: EditedMessage { status_code: Some(500), body: "boom".into(), ..Default::default() } });
+    fx.proxy.breakpoints.decide(&bp.id, Decision::Reply { message: EditedMessage { status_code: Some(500), body: Some("boom".into()), ..Default::default() } });
     let res = pending.await.unwrap();
     assert_eq!(res.status(), 500);
     assert_eq!(res.text().await.unwrap(), "boom");
