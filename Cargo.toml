@@ -13,3 +13,7 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+# Stripped proc-macro dylibs can end up misaligned, and macOS 27 refuses to load them.
+[profile.release.build-override]
+strip = false
