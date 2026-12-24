@@ -1,12 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
+import { Activity, useEffect, useRef, useState } from 'react';
 import { api, headersToText, prettyJson, textToHeaders } from '../api';
 import { CodeEditor } from '../CodeEditor';
 import type { Decision, PendingBreakpoint } from '../types';
 import { Split } from '../Split';
 
-export function Breakpoints({ pending }: { pending: PendingBreakpoint[] }) {
-  const [selectedId, setSelectedId] = useState<string>();
+interface Props {
+  pending: PendingBreakpoint[];
+  selectedId?: string;
+  onSelect: (id: string) => void;
+}
+
+export function Breakpoints({ pending, selectedId, onSelect }: Props) {
   const selected = pending.find((p) => p.id === selectedId) ?? pending[0];
+  // Editors opened so far stay around while hidden, so selecting another pause doesn't lose their edits.
+  const [opened, setOpened] = useState<string[]>([]);
+  if (selected && !opened.includes(selected.id)) setOpened([...opened.filter((id) => pending.some((p) => p.id === id)), selected.id]);
 
   return (
     <Split id="breakpoints" initial={0.3}>
@@ -17,7 +25,7 @@ export function Breakpoints({ pending }: { pending: PendingBreakpoint[] }) {
         </div>
         <ul className="plain-list">
           {pending.map((p) => (
-            <li key={p.id} className={p === selected ? 'selected' : ''} onClick={() => setSelectedId(p.id)}>
+            <li key={p.id} className={p === selected ? 'selected' : ''} onClick={() => onSelect(p.id)}>
               <span className={`phase phase-${p.phase}`}>{p.phase}</span> <b>{p.method}</b> <span className="ellipsis">{p.url}</span>
             </li>
           ))}
@@ -29,7 +37,16 @@ export function Breakpoints({ pending }: { pending: PendingBreakpoint[] }) {
           </div>
         )}
       </section>
-      <section className="pane detail-pane">{selected ? <Editor key={selected.id} item={selected} /> : <div className="empty muted">Nothing paused</div>}</section>
+      <section className="pane detail-pane">
+        {pending
+          .filter((p) => opened.includes(p.id))
+          .map((p) => (
+            <Activity key={p.id} mode={p === selected ? 'visible' : 'hidden'}>
+              <Editor item={p} />
+            </Activity>
+          ))}
+        {!selected && <div className="empty muted">Nothing paused</div>}
+      </section>
     </Split>
   );
 }

@@ -10,7 +10,9 @@ import type { ComposeDraft, Config, Rule } from './types';
 
 type Tab = 'traffic' | 'hosts' | 'breakpoints' | 'rules' | 'compose' | 'setup';
 const TABS: Tab[] = ['traffic', 'hosts', 'breakpoints', 'rules', 'compose', 'setup'];
-const tabFromHash = (): Tab => (TABS.find((t) => `#${t}` === location.hash) ?? 'traffic');
+const tabFromHash = (): Tab => (TABS.find((t) => `#${t}` === location.hash.split('/')[0]) ?? 'traffic');
+/** The Mac app opens `#breakpoints/<id>` when that request or response pauses. */
+const pauseFromHash = () => location.hash.match(/^#breakpoints\/(.+)/)?.[1];
 
 export function App() {
   const live = useLive();
@@ -20,8 +22,13 @@ export function App() {
     setTabState(t);
     history.replaceState(null, '', `#${t}`);
   }, []);
+  const [selectedPause, setSelectedPause] = useState(pauseFromHash);
   useEffect(() => {
-    const onHash = () => setTabState(tabFromHash());
+    const onHash = () => {
+      setTabState(tabFromHash());
+      const pause = pauseFromHash();
+      if (pause) setSelectedPause(pause);
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -123,7 +130,7 @@ export function App() {
           />,
         )}
         {pane('hosts', <Hosts config={live.config} hosts={live.hosts} apps={live.apps} saving={savingConfig} onSave={saveConfig} />)}
-        {pane('breakpoints', <Breakpoints pending={live.breakpoints} />)}
+        {pane('breakpoints', <Breakpoints pending={live.breakpoints} selectedId={selectedPause} onSelect={setSelectedPause} />)}
         {pane('rules', <Rules rules={live.rules} save={saveRules} selected={selectedRule} onSelect={setSelectedRule} />)}
         {pane('compose', <Composer key={draftCount} draft={draft} onChange={setDraft} />)}
         {pane('setup', <Setup onOpenHosts={() => setTab('hosts')} />)}

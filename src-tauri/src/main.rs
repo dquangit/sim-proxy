@@ -1,6 +1,7 @@
 // Desktop app: the same proxy and UI server as the `sim-proxy` command, in a window with a menu
 // bar icon. Run with a command (`start`, `restore`, `ca`) it is the command-line tool instead.
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -10,12 +11,10 @@ use std::{
 };
 
 use sim_proxy_core::{
-    breakpoints::PendingView,
     config::save_config,
     devices::ios,
     events::{emit, Event},
     server::{self, Server, ServerOptions, StartError},
-    url::Url,
 };
 use tauri::{
     image::Image,
@@ -27,6 +26,7 @@ use tauri::{
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 use tauri_plugin_notification::NotificationExt;
+use tokio::sync::broadcast::error::RecvError;
 
 /// Run as the command-line tool when given one of its commands.
 const CLI_COMMANDS: &[&str] = &["start", "restore", "ca", "--help", "-h"];
@@ -163,18 +163,38 @@ async fn startup(app: AppHandle) {
     }
     show_window(&app, None);
 
-    // Paused requests and settings changes show in the menu bar.
+    // Paused requests and settings changes show in the menu bar, and a pause brings the window forward.
     let mut rx = s.server.proxy.bus.subscribe();
     let a = app.clone();
     tauri::async_runtime::spawn(async move {
-        while let Ok(event) = rx.recv().await {
-            match event {
-                Event::BreakpointAdded(p) => {
+        // Pauses the window already came forward for, so one left waiting doesn't do it again.
+        let mut shown: HashSet<String> = HashSet::new();
+        loop {
+            match rx.recv().await {
+                Ok(Event::BreakpointAdded(p)) => {
                     update_tray(&a);
-                    notify_paused(&a, &p);
+                    if shown.insert(p.id.clone()) {
+                        show_paused(&a, &p.id);
+                    }
                 }
-                Event::BreakpointRemoved { .. } | Event::Config(_) => update_tray(&a),
-                _ => {}
+                Ok(Event::BreakpointRemoved { id }) => {
+                    shown.remove(&id);
+                    update_tray(&a);
+                }
+                Ok(Event::Config(_)) => update_tray(&a),
+                Ok(_) => {}
+                // A burst of traffic can push out events unread, a pause among them: skip the
+                // rest and look at what is paused now.
+                Err(RecvError::Lagged(_)) => {
+                    rx = rx.resubscribe();
+                    update_tray(&a);
+                    let paused = s.server.proxy.breakpoints.list();
+                    if let Some(p) = paused.iter().find(|p| !shown.contains(&p.id)) {
+                        show_paused(&a, &p.id);
+                    }
+                    shown = paused.into_iter().map(|p| p.id).collect();
+                }
+                Err(RecvError::Closed) => break,
             }
         }
     });
@@ -370,6 +390,14 @@ fn show_window(app: &AppHandle, tab: Option<&str>) {
         }
         Err(e) => eprintln!("[sim-proxy] could not open the window: {e}"),
     }
+}
+
+/// Bring the window forward on this pause, unless it already is: then leave the tab and selection alone.
+fn show_paused(app: &AppHandle, id: &str) {
+    if app.get_webview_window(WINDOW).is_some_and(|w| w.is_focused().unwrap_or(false)) {
+        return;
+    }
+    show_window(app, Some(&format!("breakpoints/{id}")));
 }
 
 /// Downloads (HAR export, the CA) go to ~/Downloads, without replacing a file already there.
@@ -633,16 +661,4 @@ fn error_dialog(app: &AppHandle, title: &str, message: &str) {
 
 fn notify(app: &AppHandle, title: &str, body: &str) {
     let _ = app.notification().builder().title(title).body(body).show();
-}
-
-fn notify_paused(app: &AppHandle, p: &PendingView) {
-    if app.get_webview_window(WINDOW).is_some_and(|w| w.is_focused().unwrap_or(false)) {
-        return;
-    }
-    let path = Url::parse(&p.url).map(|u| format!("{}{}", u.host(), u.pathname)).unwrap_or_else(|| p.url.clone());
-    let phase = match p.phase {
-        sim_proxy_core::rules::types::Phase::Request => "request",
-        sim_proxy_core::rules::types::Phase::Response => "response",
-    };
-    notify(app, &format!("Paused {phase}"), &format!("{} {path}", p.method));
 }
