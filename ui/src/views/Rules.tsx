@@ -231,7 +231,7 @@ function RuleEditor({ rule, onChange, onDelete, onDuplicate }: { rule: Rule; onC
       {draft.type === 'rewrite' && <RewriteFields rule={draft} update={update} />}
       {draft.type === 'breakpoint' && (
         <fieldset>
-          <legend>Pause</legend>
+          <legend>Apply to:</legend>
           {(['request', 'response'] as Phase[]).map((p) => (
             <label key={p} className="check">
               <input
@@ -239,7 +239,7 @@ function RuleEditor({ rule, onChange, onDelete, onDuplicate }: { rule: Rule; onC
                 checked={draft.phases.includes(p)}
                 onChange={(e) => update({ phases: e.target.checked ? [...draft.phases, p] : draft.phases.filter((x) => x !== p) })}
               />{' '}
-              {p === 'request' ? 'Before the request goes to the server' : 'Before the response reaches the app'}
+              {p === 'request' ? 'Request' : 'Response'}
             </label>
           ))}
         </fieldset>
