@@ -8,7 +8,8 @@ import { Split } from '../Split';
 
 interface Props {
   rules: Rule[];
-  save: (rules: Rule[]) => Promise<void>;
+  /** Resolves to whether they were saved. */
+  save: (rules: Rule[]) => Promise<boolean>;
   selected?: string;
   onSelect: (id?: string) => void;
 }
@@ -17,7 +18,8 @@ const blank = (type: Rule['type']): Rule => {
   const base = { id: newId(), enabled: true, match: {} as Match };
   if (type === 'mock') return { ...base, type, name: 'New mock', status: 200, headers: { 'content-type': 'application/json' }, body: '{}' };
   if (type === 'rewrite') return { ...base, type, name: 'New rewrite', phase: 'response', actions: [blankAction('headersEdit'), blankAction('jsonEdit')] };
-  return { ...base, type, name: 'New breakpoint', phases: ['response'] };
+  // Off until it says what to match: on, it would pause every response right away.
+  return { ...base, enabled: false, type, name: 'New breakpoint', phases: ['response'] };
 };
 
 function describeMatch(m: Match) {
@@ -28,7 +30,21 @@ function describeMatch(m: Match) {
 export function Rules({ rules, save, selected, onSelect }: Props) {
   const current = rules.find((r) => r.id === selected);
 
-  const set = (next: Rule[]) => save(next);
+  // The newest list, with changes the server hasn't sent back yet. A rule's editor saves a moment
+  // after typing, even while closing, and must not bring back an older list.
+  const latest = useRef(rules);
+  useEffect(() => {
+    latest.current = rules;
+  }, [rules]);
+  const set = async (next: Rule[]) => {
+    const before = latest.current;
+    latest.current = next;
+    if (!(await save(next)) && latest.current === next) latest.current = before;
+  };
+  const patch = (id: string, changes: Partial<Rule>) => {
+    // Nothing to do for a rule deleted in the meantime.
+    if (latest.current.some((r) => r.id === id)) set(latest.current.map((r) => (r.id === id ? ({ ...r, ...changes } as Rule) : r)));
+  };
   const add = (type: Rule['type']) => {
     const r = blank(type);
     set([r, ...rules]);
@@ -121,7 +137,7 @@ export function Rules({ rules, save, selected, onSelect }: Props) {
           <RuleEditor
             key={current.id}
             rule={current}
-            onChange={(r) => set(rules.map((x) => (x.id === r.id ? r : x)))}
+            onChange={(changes) => patch(current.id, changes)}
             onDelete={() => remove(current)}
             onDuplicate={() => duplicate(current)}
           />
@@ -134,34 +150,30 @@ export function Rules({ rules, save, selected, onSelect }: Props) {
 }
 
 /** Edits a local copy and saves it shortly after typing stops, so keystrokes don't race the server echo. */
-function RuleEditor({ rule, onChange, onDelete, onDuplicate }: { rule: Rule; onChange: (r: Rule) => void; onDelete: () => void; onDuplicate: () => void }) {
+function RuleEditor({ rule, onChange, onDelete, onDuplicate }: { rule: Rule; onChange: (changes: Partial<Rule>) => void; onDelete: () => void; onDuplicate: () => void }) {
   const [draft, setDraft] = useState<Rule>(rule);
   const timer = useRef<number | undefined>(undefined);
-  const latest = useRef(draft);
+  // The fields edited since the last save.
+  const unsaved = useRef<Partial<Rule> | undefined>(undefined);
+
+  const saveNow = () => {
+    clearTimeout(timer.current);
+    const changes = unsaved.current;
+    unsaved.current = undefined;
+    if (changes) onChange(changes);
+  };
 
   useEffect(() => {
     // Take server-side changes (e.g. the enable checkbox in the list) when we have nothing unsaved.
-    if (timer.current === undefined) setDraft(rule);
+    if (!unsaved.current) setDraft(rule);
   }, [rule]);
-  useEffect(
-    () => () => {
-      if (timer.current !== undefined) {
-        clearTimeout(timer.current);
-        onChange(latest.current);
-      }
-    },
-    [], // eslint-disable-line react-hooks/exhaustive-deps
-  );
+  useEffect(() => saveNow, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const update = (patch: Partial<Rule>) => {
-    const next = { ...draft, ...patch } as Rule;
-    setDraft(next);
-    latest.current = next;
+  const update = (changes: Partial<Rule>) => {
+    setDraft({ ...draft, ...changes } as Rule);
+    unsaved.current = { ...unsaved.current, ...changes } as Partial<Rule>;
     clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
-      timer.current = undefined;
-      onChange(latest.current);
-    }, 400);
+    timer.current = window.setTimeout(saveNow, 400);
   };
   const setMatch = (patch: Partial<Match>) => {
     const match = { ...draft.match, ...patch };
@@ -219,7 +231,7 @@ function RuleEditor({ rule, onChange, onDelete, onDuplicate }: { rule: Rule; onC
       {draft.type === 'rewrite' && <RewriteFields rule={draft} update={update} />}
       {draft.type === 'breakpoint' && (
         <fieldset>
-          <legend>Pause</legend>
+          <legend>Apply to:</legend>
           {(['request', 'response'] as Phase[]).map((p) => (
             <label key={p} className="check">
               <input
@@ -227,7 +239,7 @@ function RuleEditor({ rule, onChange, onDelete, onDuplicate }: { rule: Rule; onC
                 checked={draft.phases.includes(p)}
                 onChange={(e) => update({ phases: e.target.checked ? [...draft.phases, p] : draft.phases.filter((x) => x !== p) })}
               />{' '}
-              {p === 'request' ? 'Before the request goes to the server' : 'Before the response reaches the app'}
+              {p === 'request' ? 'Request' : 'Response'}
             </label>
           ))}
         </fieldset>

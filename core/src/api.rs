@@ -118,7 +118,15 @@ async fn forward_events(proxy: Arc<Proxy>, ui: broadcast::Sender<Arc<str>>) {
                     send(&Event::AppsCleared);
                 }
                 Ok(other) => send(&other),
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                // Too far behind, and what was missed is gone: start every UI over from now.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    rx = rx.resubscribe();
+                    batch.clear();
+                    order.clear();
+                    app_batch.clear();
+                    flush_at = None;
+                    let _ = ui.send(Arc::from(hello(&proxy)));
+                }
                 Err(broadcast::error::RecvError::Closed) => return,
             },
             _ = sleep => {
@@ -164,8 +172,12 @@ async fn live(s: AppState, mut socket: WebSocket) {
             msg = rx.recv() => {
                 let text = match msg {
                     Ok(m) => m.to_string(),
-                    // Too far behind to catch up message by message: start it over.
-                    Err(broadcast::error::RecvError::Lagged(_)) => hello(&s.proxy),
+                    // Too far behind to catch up message by message: start it over, without
+                    // replaying the older messages still queued.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        rx = rx.resubscribe();
+                        hello(&s.proxy)
+                    }
                     Err(broadcast::error::RecvError::Closed) => return,
                 };
                 if socket.send(Message::Text(text.into())).await.is_err() {
@@ -233,6 +245,14 @@ fn router(state: AppState) -> Router {
                 Ok(ok())
             } else {
                 Err(error(StatusCode::NOT_FOUND, "This breakpoint is no longer paused"))
+            }
+        }))
+        // Sent while someone edits a pause, so it doesn't time out under them.
+        .route("/api/breakpoints/{id}/touch", post(|State(s): State<AppState>, Path(id): Path<String>| async move {
+            if s.proxy.breakpoints.touch(&id) {
+                ok()
+            } else {
+                error(StatusCode::NOT_FOUND, "This breakpoint is no longer paused")
             }
         }))
         // ---------- replay ----------

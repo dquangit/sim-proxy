@@ -22,6 +22,8 @@ export function useContextMenu(): { open: (e: ReactMouseEvent, items: MenuItem[]
     setMenu({ x: e.clientX, y: e.clientY, items: tidy });
   }, []);
   const close = useCallback(() => setMenu(undefined), []);
+  // Close it with the tab it belongs to, which stays around while hidden.
+  useEffect(() => close, [close]);
   return { open, element: menu ? <Menu {...menu} onClose={close} /> : null };
 }
 

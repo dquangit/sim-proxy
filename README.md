@@ -9,7 +9,7 @@ It's a small Mac app (about 10 MB) in the same family as Charles and Proxyman, m
 - **Traffic**: every request, live, with headers, pretty JSON and timing. Filter it, export it as HAR, re-send any request.
 - **Mock**: answer a request yourself. The backend is never called.
 - **Rewrite**: let the real response through, but change a field, a header or the status, add a delay, or drop the connection.
-- **Breakpoints**: pause a request or response, edit it by hand, then let it go.
+- **Breakpoints**: pause a request or response, edit it by hand, then let it go. The app comes to the front when something pauses.
 - **Hosts**: pick which hosts to intercept. Hosts that pin their certificates can go straight through, untouched.
 - **Apps**: pick which apps to intercept, too. Turn on the Mac proxy for the simulator and your Mac browser keeps working, because sim-proxy only decrypts the apps you chose.
 - **Right-click** anything (a request, a host, an app, a rule) for the shortcut you were about to go looking for.
@@ -39,7 +39,7 @@ Open the **Setup** tab. It does each step in one click and shows the command it 
 
 ## Mock something in 10 seconds
 
-In **Traffic**, select a request and click **Mock this response**. Edit the body, save, and pull to refresh in the app. That's it.
+In **Traffic**, right-click a request and choose **Mock this response**. Edit the body, save, and pull to refresh in the app. That's it.
 
 The rule starts with the request's query parameters filled in. Delete the ones you don't care about, especially timestamps and cache-busters like `_=1733812345`, or the rule only ever matches that one request. The rest must match, in any order:
 

@@ -142,7 +142,7 @@ export function Traffic({ flows, onAddRule, onCompose, ...hostProps }: Props) {
         : ([
             { label: 'Copy as cURL', onClick: withDetail(f, (d) => copyText(curlFor(d))) },
             'separator',
-            { label: 'Replay', onClick: withDetail(f, (d) => replayFlow(d).then(() => undefined)) },
+            { label: 'Replay', onClick: withDetail(f, replayFlow) },
             { label: 'Edit & send', onClick: withDetail(f, (d) => onCompose(draftFrom(d))) },
             'separator',
             { label: 'Mock this response', disabled: f.status === undefined, onClick: withDetail(f, (d) => onAddRule(mockFrom(d))) },
@@ -319,7 +319,7 @@ export function Traffic({ flows, onAddRule, onCompose, ...hostProps }: Props) {
       </section>
       <section className="pane detail-pane">
         {selected ? (
-          <FlowDetailView summary={selected} onAddRule={onAddRule} onCompose={onCompose} {...hostProps} />
+          <FlowDetailView summary={selected} {...hostProps} />
         ) : selectedRows.length > 1 ? (
           <div className="empty">
             <p>{selectedRows.length} requests selected</p>
@@ -351,7 +351,7 @@ function describeSettings(config: Config): string {
   return apps ? `${describeTls(config.tls)}, from ${apps}` : describeTls(config.tls);
 }
 
-// ---------- what a flow can be turned into: shared by the detail buttons and the row menu ----------
+// ---------- what a flow can be turned into, from the row menu ----------
 
 /** The request as it went upstream: edited by a rule or breakpoint, or as the app sent it. */
 const sentRequest = (d: FlowDetail) => d.requestSent ?? d.request;
@@ -361,9 +361,9 @@ function draftFrom(d: FlowDetail): ComposeDraft {
   return { method: d.method, url: d.url, headers: headersToText(req?.headers ?? {}), body: req?.body.encoding === 'utf8' ? prettyJson(req.body.text) : '' };
 }
 
-function replayFlow(d: FlowDetail): Promise<{ statusCode: number; durationMs: number }> {
+async function replayFlow(d: FlowDetail) {
   const req = sentRequest(d);
-  return api('/api/replay', { body: { method: d.method, url: d.url, headers: req?.headers ?? {}, body: req?.body.encoding === 'utf8' ? req.body.text : undefined } });
+  await api('/api/replay', { body: { method: d.method, url: d.url, headers: req?.headers ?? {}, body: req?.body.encoding === 'utf8' ? req.body.text : undefined } });
 }
 
 const ruleBase = (f: FlowSummary) => ({ id: newId(), enabled: true, match: matchFor(f) });
@@ -445,13 +445,12 @@ function HostToggle({ url, config, savingConfig, onSaveConfig }: Pick<Props, 'co
   );
 }
 
-function FlowDetailView({ summary, onAddRule, onCompose, ...hostProps }: { summary: FlowSummary } & Omit<Props, 'flows'>) {
+function FlowDetailView({ summary, ...hostProps }: { summary: FlowSummary } & Pick<Props, 'config' | 'savingConfig' | 'onSaveConfig'>) {
   const [detail, setDetail] = useState<FlowDetail>();
   const [error, setError] = useState<string>();
   const [side, setSide] = useState<Side>('response');
   const [layout, setLayout] = useStoredState<Layout>('sim-proxy.detail-layout', 'tabs');
   const [original, setOriginal] = useState<Record<Side, boolean>>({ request: false, response: false });
-  const [replayNote, setReplayNote] = useState<string>();
 
   // Refetch when the flow progresses (paused → done, response arrives, tags change).
   const version = `${summary.id}|${summary.state}|${summary.status}|${summary.tags.length}`;
@@ -465,7 +464,6 @@ function FlowDetailView({ summary, onAddRule, onCompose, ...hostProps }: { summa
   }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setOriginal({ request: false, response: false });
-    setReplayNote(undefined);
   }, [summary.id]);
 
   if (error) return <div className="empty muted">{error}</div>;
@@ -488,16 +486,6 @@ function FlowDetailView({ summary, onAddRule, onCompose, ...hostProps }: { summa
     );
   }
 
-  const replayNow = async () => {
-    setReplayNote('Sending…');
-    try {
-      const r = await replayFlow(detail);
-      setReplayNote(`Replayed: ${r.statusCode} in ${formatDuration(r.durationMs)}. It's at the top of the list, tagged "replay".`);
-    } catch (e: any) {
-      setReplayNote(`Replay failed: ${e.message}`);
-    }
-  };
-
   return (
     <div className={`detail ${layout === 'tabs' ? '' : 'fill'}`}>
       <h3 className="url">
@@ -519,21 +507,6 @@ function FlowDetailView({ summary, onAddRule, onCompose, ...hostProps }: { summa
         ))}
       </div>
       {detail.error && <p className="banner error">{detail.error}</p>}
-      <div className="actions">
-        <button onClick={replayNow}>Replay</button>
-        <button onClick={() => onCompose(draftFrom(detail))}>Edit &amp; send</button>
-        <button onClick={() => onAddRule(mockFrom(detail))} disabled={!detail.response}>
-          Mock this response
-        </button>
-        <button onClick={() => onAddRule(rewriteFrom(detail, 'request'))}>Rewrite request…</button>
-        <button onClick={() => onAddRule(rewriteFrom(detail, 'response'))} disabled={!detail.response}>
-          Rewrite response…
-        </button>
-        <button onClick={() => onAddRule(breakpointFrom(detail))}>Breakpoint</button>
-        <HostToggle url={detail.url} {...hostProps} />
-        <AppToggle app={detail.app} {...hostProps} />
-      </div>
-      {replayNote && <p className="muted small">{replayNote}</p>}
 
       <div className="subtabs">
         {layout === 'tabs' ? (

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AppInfo, Config, FlowSummary, HeaderMap, HostInfo, PendingBreakpoint, Rule } from './types';
 
 export async function api<T = any>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
@@ -106,7 +106,8 @@ export function useLive(): LiveState {
             setState((s) => ({ ...s, rules: data }));
             break;
           case 'breakpoint-added':
-            setState((s) => ({ ...s, breakpoints: [...s.breakpoints, data] }));
+            // One paused while `hello` was being made is in both.
+            setState((s) => (s.breakpoints.some((b) => b.id === data.id) ? s : { ...s, breakpoints: [...s.breakpoints, data] }));
             break;
           case 'breakpoint-removed':
             setState((s) => ({ ...s, breakpoints: s.breakpoints.filter((b) => b.id !== data.id) }));
@@ -134,14 +135,17 @@ export function useLive(): LiveState {
 
 /** useState that's kept in localStorage under `key`, so a view choice survives reloads. */
 export function useStoredState<T>(key: string, initial: T): [T, (v: T) => void] {
-  const [value, setValue] = useState<T>(() => {
+  const read = (): T => {
     try {
       const saved = localStorage.getItem(key);
       return saved === null ? initial : (JSON.parse(saved) as T);
     } catch {
       return initial;
     }
-  });
+  };
+  const [value, setValue] = useState<T>(read);
+  // Runs again when a hidden tab is shown: another tab may have changed the choice meanwhile.
+  useLayoutEffect(() => setValue(read()), [key]); // eslint-disable-line react-hooks/exhaustive-deps
   const set = (v: T) => {
     setValue(v);
     localStorage.setItem(key, JSON.stringify(v));
@@ -171,13 +175,52 @@ export function textToHeaders(text: string): Record<string, string | string[]> {
   return out;
 }
 
-/** Pretty-print JSON text; anything else comes back unchanged. */
+/**
+ * Pretty-print JSON text; anything else comes back unchanged. Laid out like `JSON.stringify(…, null, 2)`,
+ * but numbers are copied as written: parsing them would round long ids and turn 1.0 into 1.
+ */
 export function prettyJson(text: string): string {
   try {
-    return JSON.stringify(JSON.parse(text), null, 2);
+    JSON.parse(text);
   } catch {
     return text;
   }
+  // The text is valid JSON from here on, so each character says what comes next.
+  const isSpace = (c: string) => c === ' ' || c === '\n' || c === '\r' || c === '\t';
+  let out = '';
+  let depth = 0;
+  const newLine = () => `\n${'  '.repeat(depth)}`;
+  for (let i = 0; i < text.length; ) {
+    const c = text[i];
+    if (c === '"') {
+      const start = i++;
+      while (text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+      const string = text.slice(start, ++i);
+      out += string.includes('\\') ? JSON.stringify(JSON.parse(string)) : string;
+      continue;
+    }
+    i++;
+    if (isSpace(c)) continue;
+    if (c === '{' || c === '[') {
+      while (isSpace(text[i])) i++;
+      if (text[i] === '}' || text[i] === ']') {
+        out += c + text[i++];
+      } else {
+        depth++;
+        out += c + newLine();
+      }
+    } else if (c === '}' || c === ']') {
+      depth--;
+      out += newLine() + c;
+    } else if (c === ',') {
+      out += c + newLine();
+    } else if (c === ':') {
+      out += ': ';
+    } else {
+      out += c;
+    }
+  }
+  return out;
 }
 
 export function formatSize(n?: number): string {
