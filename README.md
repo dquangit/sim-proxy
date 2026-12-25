@@ -39,7 +39,7 @@ Open the **Setup** tab. It does each step in one click and shows the command it 
 
 ## Mock something in 10 seconds
 
-In **Traffic**, select a request and click **Mock this response**. Edit the body, save, and pull to refresh in the app. That's it.
+In **Traffic**, right-click a request and choose **Mock this response**. Edit the body, save, and pull to refresh in the app. That's it.
 
 The rule starts with the request's query parameters filled in. Delete the ones you don't care about, especially timestamps and cache-busters like `_=1733812345`, or the rule only ever matches that one request. The rest must match, in any order:
 
