@@ -32,7 +32,7 @@ export function Breakpoints({ pending, selectedId, onSelect }: Props) {
         </ul>
         {!pending.length && (
           <div className="empty muted">
-            <p>Add a breakpoint rule (Rules tab, or "Breakpoint" on a request in Traffic).</p>
+            <p>Add a breakpoint rule in the Rules tab, or right-click a request in Traffic and choose "Breakpoint".</p>
             <p>Matching requests or responses wait here until you resume them. Untouched pauses resume on their own after 5 minutes.</p>
           </div>
         )}
