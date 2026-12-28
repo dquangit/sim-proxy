@@ -310,6 +310,29 @@ async fn keeps_the_original_body_when_only_the_headers_were_edited_at_a_breakpoi
     assert_eq!(res.text().await.unwrap(), r#"{"points":120,"name":"Ann"}"#);
 }
 
+#[tokio::test]
+async fn decodes_the_body_when_its_encoding_header_was_removed_at_a_breakpoint() {
+    let fx = Arc::new(fixture().await);
+    fx.rules(json!([rule(json!({ "name": "bp", "type": "breakpoint", "phases": ["request", "response"] }))]));
+    let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
+    gz.write_all(b"hello").unwrap();
+    let body = gz.finish().unwrap();
+    let f = fx.clone();
+    let pending = tokio::spawn(async move { f.client.post(format!("{}/gzip", f.upstream)).header("content-encoding", "gzip").body(body).send().await.unwrap() });
+    for _ in ["request", "response"] {
+        let bp = fx.paused().await;
+        let mut headers = bp.message.headers.clone();
+        assert!(headers.shift_remove("content-encoding").is_some());
+        fx.proxy.breakpoints.decide(&bp.id, Decision::Resume { message: Some(EditedMessage { headers, ..Default::default() }) });
+    }
+    let res = pending.await.unwrap();
+    assert!(!res.headers().contains_key("content-encoding"));
+    assert_eq!(res.text().await.unwrap(), r#"{"points":120,"name":"Ann"}"#);
+    let seen = fx.seen();
+    assert!(!seen[0].headers.contains_key("content-encoding"));
+    assert_eq!(seen[0].body, "hello");
+}
+
 /// The UI hears about changes from a task that can fall behind; what it missed must still arrive.
 #[tokio::test]
 async fn starts_the_ui_over_after_a_burst_it_could_not_follow() {
