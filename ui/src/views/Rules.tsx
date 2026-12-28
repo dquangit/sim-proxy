@@ -39,11 +39,14 @@ export function Rules({ rules, save, selected, onSelect }: Props) {
   const set = async (next: Rule[]) => {
     const before = latest.current;
     latest.current = next;
-    if (!(await save(next)) && latest.current === next) latest.current = before;
+    const saved = await save(next);
+    if (!saved && latest.current === next) latest.current = before;
+    return saved;
   };
-  const patch = (id: string, changes: Partial<Rule>) => {
+  const patch = async (id: string, changes: Partial<Rule>) => {
     // Nothing to do for a rule deleted in the meantime.
-    if (latest.current.some((r) => r.id === id)) set(latest.current.map((r) => (r.id === id ? ({ ...r, ...changes } as Rule) : r)));
+    if (!latest.current.some((r) => r.id === id)) return true;
+    return set(latest.current.map((r) => (r.id === id ? ({ ...r, ...changes } as Rule) : r)));
   };
   const add = (type: Rule['type']) => {
     const r = blank(type);
@@ -150,24 +153,30 @@ export function Rules({ rules, save, selected, onSelect }: Props) {
 }
 
 /** Edits a local copy and saves it shortly after typing stops, so keystrokes don't race the server echo. */
-function RuleEditor({ rule, onChange, onDelete, onDuplicate }: { rule: Rule; onChange: (changes: Partial<Rule>) => void; onDelete: () => void; onDuplicate: () => void }) {
+function RuleEditor({ rule, onChange, onDelete, onDuplicate }: {
+  rule: Rule;
+  /** Resolves to whether the changes were saved. */
+  onChange: (changes: Partial<Rule>) => Promise<boolean>;
+  onDelete: () => void;
+  onDuplicate: () => void;
+}) {
   const [draft, setDraft] = useState<Rule>(rule);
   const timer = useRef<number | undefined>(undefined);
-  // The fields edited since the last save.
+  // The fields edited since the last successful save. Every edit makes a new object.
   const unsaved = useRef<Partial<Rule> | undefined>(undefined);
 
-  const saveNow = () => {
+  const saveNow = async () => {
     clearTimeout(timer.current);
     const changes = unsaved.current;
-    unsaved.current = undefined;
-    if (changes) onChange(changes);
+    // After a failed save, or an edit made while saving, they stay for the next save to include.
+    if (changes && (await onChange(changes)) && unsaved.current === changes) unsaved.current = undefined;
   };
 
   useEffect(() => {
-    // Take server-side changes (e.g. the enable checkbox in the list) when we have nothing unsaved.
-    if (!unsaved.current) setDraft(rule);
+    // Take server-side changes (e.g. the enable checkbox in the list), keeping what's unsaved.
+    setDraft({ ...rule, ...unsaved.current } as Rule);
   }, [rule]);
-  useEffect(() => saveNow, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => void saveNow(), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const update = (changes: Partial<Rule>) => {
     setDraft({ ...draft, ...changes } as Rule);
