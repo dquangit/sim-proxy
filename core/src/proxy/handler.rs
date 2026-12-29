@@ -249,8 +249,20 @@ fn from_edited(m: &EditedMessage, base: &Message) -> Message {
         url: m.url.clone().or_else(|| base.url.clone()),
         status_code: m.status_code.or(base.status_code),
         headers: lower_keys(&m.headers),
-        body: m.body_bytes(),
+        body: m.body_bytes().unwrap_or_else(|| base.body.clone()),
     }
+}
+
+/// The body to send with headers `h`, given the one that came: its headers, raw and decoded.
+/// An unchanged body goes as it came, as long as `content-encoding` still says how to read it.
+/// Anything else goes decoded, without that header.
+fn body_to_send(h: &mut HeaderMap, body: &Bytes, came: &HeaderMap, raw: &Bytes, decoded: &Bytes) -> Bytes {
+    let still_readable = headers::get(h, "content-encoding") == headers::get(came, "content-encoding") || raw == decoded;
+    if still_readable && body == decoded {
+        return raw.clone();
+    }
+    h.shift_remove("content-encoding");
+    body.clone()
 }
 
 fn paused(m: &Message) -> PausedMessage {
@@ -339,7 +351,7 @@ async fn intercept(proxy: &Arc<Proxy>, config: &Config, client: &Client, http_ve
             }
             Decision::Reply { message } => {
                 flows.tag(&id, "replied at breakpoint");
-                let body = message.body_bytes();
+                let body = message.body_bytes().unwrap_or_default();
                 let h = drop_length_headers(&lower_keys(&message.headers));
                 return Ok(guard.respond(message.status_code.unwrap_or(200), None, &h, body.clone(), body));
             }
@@ -355,13 +367,7 @@ async fn intercept(proxy: &Arc<Proxy>, config: &Config, client: &Client, http_ve
     let send_method = out.method.clone().unwrap_or_else(|| method.clone());
     let (send_headers, send_body) = if changed {
         let mut h = drop_length_headers(&out.headers);
-        // An unchanged body goes as it came; a changed one is sent decoded.
-        let body = if out.body == decoded {
-            raw.clone()
-        } else {
-            h.shift_remove("content-encoding");
-            out.body.clone()
-        };
+        let body = body_to_send(&mut h, &out.body, &req_headers, &raw, &decoded);
         // Keep the Host header in step when a breakpoint edit points the request elsewhere.
         if target != url {
             if let (Some(before), Some(after)) = (Url::parse(&url), Url::parse(&target)) {
@@ -464,12 +470,7 @@ async fn intercept(proxy: &Arc<Proxy>, config: &Config, client: &Client, http_ve
     }
     let out_status = out.status_code.unwrap_or(status);
     let mut h = drop_length_headers(&out.headers);
-    let sent = if out.body == decoded_res {
-        raw_res
-    } else {
-        h.shift_remove("content-encoding");
-        out.body.clone()
-    };
+    let sent = body_to_send(&mut h, &out.body, &res_headers, &raw_res, &decoded_res);
     flows.update(&id, |f| f.response_original = Some(original));
     Ok(guard.respond(out_status, if out_status == status { reason } else { None }, &h, sent, out.body))
 }

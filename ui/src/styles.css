@@ -658,8 +658,8 @@ legend {
   gap: 8px;
 }
 .check {
-  display: block;
-  margin: 4px 0;
+  display: inline-block;
+  margin: 4px 20px 4px 0;
 }
 .grid3 {
   display: grid;

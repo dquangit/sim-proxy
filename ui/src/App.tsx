@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Activity, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api, useLive } from './api';
 import { Breakpoints } from './views/Breakpoints';
 import { Composer } from './views/Composer';
@@ -10,7 +10,9 @@ import type { ComposeDraft, Config, Rule } from './types';
 
 type Tab = 'traffic' | 'hosts' | 'breakpoints' | 'rules' | 'compose' | 'setup';
 const TABS: Tab[] = ['traffic', 'hosts', 'breakpoints', 'rules', 'compose', 'setup'];
-const tabFromHash = (): Tab => (TABS.find((t) => `#${t}` === location.hash) ?? 'traffic');
+const tabFromHash = (): Tab => (TABS.find((t) => `#${t}` === location.hash.split('/')[0]) ?? 'traffic');
+/** The Mac app opens `#breakpoints/<id>` when that request or response pauses. */
+const pauseFromHash = () => location.hash.match(/^#breakpoints\/(.+)/)?.[1];
 
 export function App() {
   const live = useLive();
@@ -20,21 +22,31 @@ export function App() {
     setTabState(t);
     history.replaceState(null, '', `#${t}`);
   }, []);
+  const [selectedPause, setSelectedPause] = useState(pauseFromHash);
   useEffect(() => {
-    const onHash = () => setTabState(tabFromHash());
+    const onHash = () => {
+      setTabState(tabFromHash());
+      const pause = pauseFromHash();
+      if (pause) setSelectedPause(pause);
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
   const [selectedRule, setSelectedRule] = useState<string>();
   const [draft, setDraft] = useState<ComposeDraft>({ method: 'GET', url: 'https://', headers: '', body: '' });
+  // Counts drafts started from Traffic, so the last one's response isn't shown next to a new request.
+  const [draftCount, setDraftCount] = useState(0);
   const [error, setError] = useState<string>();
 
+  /** Resolves to whether they were saved. */
   const saveRules = useCallback(async (rules: Rule[]) => {
     try {
       await api('/api/rules', { method: 'PUT', body: rules });
       setError(undefined);
+      return true;
     } catch (e: any) {
       setError(`Could not save rules: ${e.message}`);
+      return false;
     }
   }, []);
 
@@ -77,6 +89,9 @@ export function App() {
     ['setup', 'Setup'],
   ];
 
+  // Every tab stays around while hidden, so a jump to a breakpoint doesn't lose a filter, a half-typed rule or a response.
+  const pane = (id: Tab, view: ReactNode) => <Activity mode={tab === id ? 'visible' : 'hidden'}>{view}</Activity>;
+
   return (
     <div className="app">
       <header className="topbar">
@@ -98,7 +113,8 @@ export function App() {
         </div>
       )}
       <main>
-        {tab === 'traffic' && (
+        {pane(
+          'traffic',
           <Traffic
             flows={live.flows}
             config={live.config}
@@ -108,15 +124,16 @@ export function App() {
             onAddRule={addRule}
             onCompose={(d) => {
               setDraft(d);
+              setDraftCount((n) => n + 1);
               setTab('compose');
             }}
-          />
+          />,
         )}
-        {tab === 'hosts' && <Hosts config={live.config} hosts={live.hosts} apps={live.apps} saving={savingConfig} onSave={saveConfig} />}
-        {tab === 'breakpoints' && <Breakpoints pending={live.breakpoints} />}
-        {tab === 'rules' && <Rules rules={live.rules} save={saveRules} selected={selectedRule} onSelect={setSelectedRule} />}
-        {tab === 'compose' && <Composer draft={draft} onChange={setDraft} />}
-        {tab === 'setup' && <Setup onOpenHosts={() => setTab('hosts')} />}
+        {pane('hosts', <Hosts config={live.config} hosts={live.hosts} apps={live.apps} saving={savingConfig} onSave={saveConfig} />)}
+        {pane('breakpoints', <Breakpoints pending={live.breakpoints} selectedId={selectedPause} onSelect={setSelectedPause} />)}
+        {pane('rules', <Rules rules={live.rules} save={saveRules} selected={selectedRule} onSelect={setSelectedRule} />)}
+        {pane('compose', <Composer key={draftCount} draft={draft} onChange={setDraft} />)}
+        {pane('setup', <Setup onOpenHosts={() => setTab('hosts')} />)}
       </main>
     </div>
   );

@@ -72,7 +72,7 @@ export function Composer({ draft, onChange }: { draft: ComposeDraft; onChange: (
             <Body body={result.body} headers={result.headers} />
           </div>
         ) : (
-          !error && <div className="empty muted">Send a request to see the response. "Edit &amp; send" on a request in Traffic fills this in.</div>
+          !error && <div className="empty muted">Send a request to see the response. To start from an earlier one, right-click a request in Traffic and choose "Edit &amp; send".</div>
         )}
       </section>
     </Split>

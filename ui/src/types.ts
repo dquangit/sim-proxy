@@ -113,7 +113,8 @@ export interface EditedMessage {
   url?: string;
   statusCode?: number;
   headers: HeaderMap;
-  body: string;
+  /** Left out when it wasn't edited: the original bytes are then kept. */
+  body?: string;
   bodyBase64?: boolean;
 }
 
